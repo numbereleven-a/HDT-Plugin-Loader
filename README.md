@@ -1,0 +1,106 @@
+# HDT-Plugin-Loader
+
+[**Русская версия**](README.ru.md)
+
+HDT-Plugin-Loader is a lightweight portable launcher for [Hearthstone Deck Tracker](https://github.com/HearthSim/Hearthstone-Deck-Tracker) that restores plugin support on HDT 1.61+ after official plugin loading was removed on November 30, 2026.
+
+It is intended for the Windows x64 version of HDT.
+
+## Features
+
+- Runs existing HDT plugins without recompiling them
+- Restores the `PLUGINS` menu in the HDT top bar with each active plugin's menu items
+- Built-in **Manage Plugins** window (live enable/disable, plugin settings button, rescan, log shortcut)
+- Restores legacy HDT APIs (`IPlugin`, `API.Core`, `API.GameEvents`, `PredamageInfo`, `ActionList`) via a runtime compatibility shim and cached assembly rewrite
+- No administrator privileges required and no background daemon left running
+- Survives HDT auto-updates (Velopack) automatically
+- Never injects into or modifies `Hearthstone.exe`
+- Reads standard `%APPDATA%\HearthstoneDeckTracker\Plugins` (plus an optional `Plugins` folder next to `HDT-Plugin-Loader.exe`) and preserves existing plugin configs
+- Optional desktop shortcut, Windows startup integration, automatic restart when HDT is already open without plugins, and GitHub update check
+- English and Russian interface
+
+## Tested Plugins
+
+Confirmed working on HDT 1.61.3+ with unmodified plugin `.dll` files:
+
+- [HDT-Show-CardStats](https://github.com/numbereleven-a/HDT-Show-CardStats) — enlarged minion stats overlay and strongest minion tracker for Battlegrounds
+- [HDT-Highlight-Minion-Type](https://github.com/numbereleven-a/HDT-Highlight-Minion-Type) — highlights selected minion types in the Battlegrounds tavern
+- [HDT-HistoryCombatSimulation](https://github.com/numbereleven-a/HDT-HistoryCombatSimulation) — Battlegrounds combat simulation history and anomaly tracker
+- [HDT-TurnWarning](https://github.com/numbereleven-a/HDT-TurnWarning) — turn start, recruit phase, and combat notifications when Hearthstone is unfocused
+- [HDT-OpponentMemory](https://github.com/numbereleven-a/HDT-OpponentMemory) — opponent tavern tiers, encounter tracking, and last opponent damage indicator
+- [HDT-Show-Ping](https://github.com/numbereleven-a/HDT-Show-Ping) — in-game Hearthstone server latency and region overlay
+
+Other legacy HDT plugins implementing `IPlugin` and using standard HDT APIs are also supported.
+
+## How it works
+
+HDT-Plugin-Loader starts `HearthstoneDeckTracker.exe` using the built-in .NET Framework `AppDomainManager` mechanism and exits immediately after launch.
+
+1. Before launching HDT, the loader ensures a tiny bootstrap assembly (`HdtPluginBootstrap.dll`, ~8 KB) is present in HDT's `current\` directory (if a Velopack update replaced `current\`, it is restored automatically).
+2. Immediately on HDT startup, the bootstrap clears its startup environment variables so HDT's updater and child processes never inherit them.
+3. Once HDT finishes initializing, `HdtPluginHost.dll` installs Harmony hooks to restore `GameEvents`, rewrites legacy plugin references to `HdtPluginApiShim.dll` into a local cache, loads enabled plugins, adds the `PLUGINS` menu to HDT, and runs the 100 ms `OnUpdate()` loop.
+
+Plugin enable/disable states are stored in `%APPDATA%\HearthstoneDeckTracker\hdt-plugin-loader.json` (HDT's own `plugins.xml` is only read once on first launch and never modified).
+
+## Installation
+
+Download the latest release from:
+
+https://github.com/numbereleven-a/HDT-Plugin-Loader/releases/latest
+
+1. Extract all files from the `.zip` archive into any convenient folder (do not separate `HDT-Plugin-Loader.exe` from its `.dll` files).
+2. Place your plugin `.dll` files into `%APPDATA%\HearthstoneDeckTracker\Plugins` (or into a `Plugins` folder next to `HDT-Plugin-Loader.exe`).
+3. Run `HDT-Plugin-Loader.exe` to start Hearthstone Deck Tracker with plugins enabled.
+4. Open the **`PLUGINS`** menu in HDT's top bar to configure or toggle plugins.
+
+If Windows blocks a downloaded plugin `.dll`, right-click the file, open **Properties**, and click **Unblock**.
+
+## Configuration & Usage
+
+- **Manage plugins inside HDT:** `PLUGINS -> Manage Plugins...`
+- **Open loader settings:** `PLUGINS -> Loader Settings...` inside HDT, hold **Shift** while launching `HDT-Plugin-Loader.exe`, or run `HDT-Plugin-Loader.exe --settings`.
+
+Available loader settings:
+
+- Create a desktop shortcut (`HDT + Plugins`)
+- Start HDT with plugins at Windows startup *(tip: disable HDT's own "Start with Windows" setting so HDT does not start without plugins)*
+- Automatically restart HDT if it is already running without the loader
+- Select `HearthstoneDeckTracker.exe` manually if installed in a custom path
+- Interface language (`Auto` / `English` / `Русский`)
+- Clean up HDT integration (disables loader autostart and removes `HdtPluginBootstrap.dll`)
+
+### Command-line options
+
+| Flag | Action |
+| --- | --- |
+| *(none)* | Launch HDT with plugins (focuses HDT if already attached; asks to restart if running without plugins) |
+| `--settings` / `--ui` | Open the Launcher Settings window |
+| `--restart` | Restart HDT with plugins without prompting |
+| `--manage` | Open the Manage Plugins window inside running HDT |
+| `--uninstall` | Disable loader autostart and remove `HdtPluginBootstrap.dll` from HDT |
+
+## Notes & Troubleshooting
+
+- Requires Windows x64 and 64-bit Hearthstone Deck Tracker (.NET Framework 4.7.2).
+- Compatible with `HDT-HS-Reconnector` (avoid enabling overlapping overlay features at the same time, such as `OpponentMemory` + built-in Last Opponent or `ShowPing` + built-in Ping).
+- Diagnostic logs are written to `%LOCALAPPDATA%\HDT-Plugin-Loader\logs\host.log` (also accessible via **Open Log** in `Manage Plugins...`).
+- After an automatic HDT update restarts HDT, simply launch `HDT-Plugin-Loader.exe` once to re-attach plugins.
+
+## Building from source
+
+Requires the .NET SDK (HDT does not need to be installed to build or run unit tests):
+
+```powershell
+dotnet build HDT-Plugin-Loader.sln -c Release
+dotnet test tests\HdtPluginLoader.Tests\HdtPluginLoader.Tests.csproj -c Release
+powershell -ExecutionPolicy Bypass -File scripts\Build-Release.ps1 -Version 1.0.0
+```
+
+## Download
+
+[![GitHub Latest](https://img.shields.io/github/v/release/numbereleven-a/HDT-Plugin-Loader)](https://github.com/numbereleven-a/HDT-Plugin-Loader/releases/latest)
+[![GitHub Downloads](https://img.shields.io/github/downloads/numbereleven-a/HDT-Plugin-Loader/total)](https://github.com/numbereleven-a/HDT-Plugin-Loader/releases)
+
+## License
+
+[MIT](LICENSE)

@@ -1,0 +1,593 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using HdtPluginLoader.Core;
+using Microsoft.Win32;
+
+namespace HdtPluginLoader.UI
+{
+    internal sealed class LauncherWindow : Window
+    {
+        private readonly LauncherSettings _settings;
+        private readonly HdtLauncherService _launcher;
+        private readonly string _initialBanner;
+
+        private TextBlock _hdtStatusText;
+        private TextBlock _hdtPathText;
+        private TextBlock _pluginsCountText;
+        private TextBlock _autostartWarningText;
+        private TextBlock _bannerText;
+        private Border _bannerBorder;
+        private Button _primaryLaunchButton;
+        private Button _managePluginsButton;
+        private CheckBox _autostartCheck;
+        private CheckBox _autoRestartCheck;
+        private ComboBox _langCombo;
+        private bool _updatingUi;
+        private string _updateUrl;
+
+        public LauncherWindow(LauncherSettings settings, HdtLauncherService launcher, string initialBanner = null)
+        {
+            _settings = settings ?? new LauncherSettings();
+            _launcher = launcher ?? new HdtLauncherService();
+            _initialBanner = initialBanner;
+
+            Width = 580;
+            Height = 490;
+            MinWidth = 520;
+            MinHeight = 440;
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            Background = new SolidColorBrush(Color.FromRgb(0x1E, 0x22, 0x2B));
+            Foreground = new SolidColorBrush(Color.FromRgb(0xEC, 0xF0, 0xF5));
+            TryApplyWindowIcon();
+
+            BuildLayout();
+            RefreshStatus();
+
+            if (_settings.CheckForUpdates)
+                _ = CheckUpdatesAsync();
+        }
+
+        private void BuildLayout()
+        {
+            Title = "HDT Plugin Loader v" + GetVersionString();
+
+            var root = new Grid { Margin = new Thickness(16) };
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            // Header
+            var header = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
+            var titleStack = new StackPanel();
+            titleStack.Children.Add(new TextBlock
+            {
+                Text = "HDT Plugin Loader",
+                FontSize = 20,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Brushes.White
+            });
+            titleStack.Children.Add(new TextBlock
+            {
+                Text = AppLocalization.T(
+                    "Запуск Hearthstone Deck Tracker с поддержкой плагинов",
+                    "Launch Hearthstone Deck Tracker with plugin support"),
+                FontSize = 12,
+                Foreground = new SolidColorBrush(Color.FromRgb(0x9E, 0xAC, 0xC0)),
+                Margin = new Thickness(0, 2, 0, 0)
+            });
+            DockPanel.SetDock(titleStack, Dock.Left);
+            header.Children.Add(titleStack);
+
+            _langCombo = new ComboBox
+            {
+                Width = 105,
+                Height = 28,
+                VerticalAlignment = VerticalAlignment.Top,
+                HorizontalAlignment = HorizontalAlignment.Right
+            };
+            _langCombo.Items.Add(new ComboBoxItem { Content = "Auto", Tag = "" });
+            _langCombo.Items.Add(new ComboBoxItem { Content = "Русский", Tag = "ru" });
+            _langCombo.Items.Add(new ComboBoxItem { Content = "English", Tag = "en" });
+            SelectLanguageCombo();
+            _langCombo.SelectionChanged += OnLanguageChanged;
+            DockPanel.SetDock(_langCombo, Dock.Right);
+            header.Children.Add(_langCombo);
+
+            Grid.SetRow(header, 0);
+            root.Children.Add(header);
+
+            // Banner (error / update notice)
+            _bannerBorder = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0x3A, 0x26, 0x28)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(0xC9, 0x51, 0x5A)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(10, 7, 10, 7),
+                Margin = new Thickness(0, 0, 0, 10),
+                Visibility = Visibility.Collapsed
+            };
+            _bannerText = new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap,
+                FontSize = 12,
+                Foreground = Brushes.White
+            };
+            _bannerBorder.Child = _bannerText;
+            _bannerBorder.MouseLeftButtonUp += (_, __) =>
+            {
+                if (!string.IsNullOrEmpty(_updateUrl))
+                    OpenUrl(_updateUrl);
+            };
+            Grid.SetRow(_bannerBorder, 1);
+            root.Children.Add(_bannerBorder);
+
+            if (!string.IsNullOrWhiteSpace(_initialBanner))
+                ShowBanner(_initialBanner, isError: true);
+
+            // Status Card
+            var statusCard = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0x16, 0x19, 0x20)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(0x32, 0x39, 0x48)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(12),
+                Margin = new Thickness(0, 0, 0, 12)
+            };
+            var statusStack = new StackPanel();
+            _hdtStatusText = new TextBlock { FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White };
+            _hdtPathText = new TextBlock
+            {
+                FontSize = 11.5,
+                Foreground = new SolidColorBrush(Color.FromRgb(0x98, 0xA6, 0xBA)),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(0, 4, 0, 0)
+            };
+            _pluginsCountText = new TextBlock
+            {
+                FontSize = 12,
+                Foreground = new SolidColorBrush(Color.FromRgb(0xC5, 0xCF, 0xDE)),
+                Margin = new Thickness(0, 6, 0, 0)
+            };
+            statusStack.Children.Add(_hdtStatusText);
+            statusStack.Children.Add(_hdtPathText);
+            statusStack.Children.Add(_pluginsCountText);
+            statusCard.Child = statusStack;
+            Grid.SetRow(statusCard, 2);
+            root.Children.Add(statusCard);
+
+            // Options & Action Controls
+            var optionsStack = new StackPanel();
+
+            var primaryRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
+            _primaryLaunchButton = CreateButton(
+                AppLocalization.T("Запустить HDT с плагинами", "Launch HDT with Plugins"),
+                OnLaunchClick,
+                isAccent: true);
+            _managePluginsButton = CreateButton(
+                AppLocalization.T("Управление плагинами в HDT", "Manage Plugins in HDT"),
+                OnManagePluginsClick);
+            var openPluginsBtn = CreateButton(
+                AppLocalization.T("Папка Plugins", "Plugins Folder"),
+                OnOpenPluginsFolderClick);
+            primaryRow.Children.Add(_primaryLaunchButton);
+            primaryRow.Children.Add(_managePluginsButton);
+            primaryRow.Children.Add(openPluginsBtn);
+            optionsStack.Children.Add(primaryRow);
+
+            var toolsRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
+            toolsRow.Children.Add(CreateButton(
+                AppLocalization.T("Ярлык на рабочий стол", "Create Desktop Shortcut"),
+                OnCreateShortcutClick));
+            toolsRow.Children.Add(CreateButton(
+                AppLocalization.T("Указать HDT вручную...", "Browse HDT..."),
+                OnBrowseHdtClick));
+            toolsRow.Children.Add(CreateButton(
+                AppLocalization.T("Обновить статус", "Refresh"),
+                (_, __) => RefreshStatus()));
+            optionsStack.Children.Add(toolsRow);
+
+            _autostartCheck = new CheckBox
+            {
+                Content = AppLocalization.T("Запускать HDT с плагинами при входе в Windows", "Launch HDT with plugins at Windows startup"),
+                Foreground = Brushes.White,
+                Margin = new Thickness(0, 4, 0, 4)
+            };
+            _autostartCheck.Checked += OnAutostartToggled;
+            _autostartCheck.Unchecked += OnAutostartToggled;
+            optionsStack.Children.Add(_autostartCheck);
+
+            _autostartWarningText = new TextBlock
+            {
+                Text = AppLocalization.T(
+                    "Совет: отключите встроенный автозапуск в настройках самого HDT, чтобы Windows не запускала HDT без плагинов.",
+                    "Tip: disable HDT's own 'Start with Windows' setting so Windows does not start HDT without plugins."),
+                FontSize = 11.5,
+                Foreground = new SolidColorBrush(Color.FromRgb(0xF5, 0xC6, 0x62)),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(20, 0, 0, 6),
+                Visibility = Visibility.Collapsed
+            };
+            optionsStack.Children.Add(_autostartWarningText);
+
+            _autoRestartCheck = new CheckBox
+            {
+                Content = AppLocalization.T(
+                    "Автоматически перезапускать HDT, если он уже открыт без плагинов",
+                    "Automatically restart HDT if already running without plugins"),
+                Foreground = Brushes.White,
+                Margin = new Thickness(0, 4, 0, 6)
+            };
+            _autoRestartCheck.Checked += OnAutoRestartToggled;
+            _autoRestartCheck.Unchecked += OnAutoRestartToggled;
+            optionsStack.Children.Add(_autoRestartCheck);
+
+            optionsStack.Children.Add(new TextBlock
+            {
+                Text = AppLocalization.T(
+                    "Подсказка: при обычном двойном клике по HDT-Plugin-Loader.exe сразу запускается HDT с плагинами. Чтобы открыть это окно позже, используйте меню «PLUGINS → Настройки лаунчера...» в HDT или удерживайте Shift при запуске.",
+                    "Tip: double-clicking HDT-Plugin-Loader.exe launches HDT directly. To open this window again, use 'PLUGINS → Loader Settings...' inside HDT or hold Shift while launching."),
+                FontSize = 11.5,
+                Foreground = new SolidColorBrush(Color.FromRgb(0x8D, 0x9B, 0xB0)),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 8, 0, 0)
+            });
+
+            Grid.SetRow(optionsStack, 3);
+            root.Children.Add(optionsStack);
+
+            // Footer
+            var footer = new DockPanel { Margin = new Thickness(0, 12, 0, 0), LastChildFill = false };
+            var uninstallBtn = CreateButton(
+                AppLocalization.T("Очистить интеграцию с HDT", "Clean Up HDT Integration"),
+                OnUninstallClick);
+            DockPanel.SetDock(uninstallBtn, Dock.Left);
+            footer.Children.Add(uninstallBtn);
+
+            var closeBtn = CreateButton(AppLocalization.T("Закрыть", "Close"), (_, __) => Close());
+            closeBtn.Margin = new Thickness(0);
+            DockPanel.SetDock(closeBtn, Dock.Right);
+            footer.Children.Add(closeBtn);
+
+            Grid.SetRow(footer, 4);
+            root.Children.Add(footer);
+
+            Content = root;
+        }
+
+        private void RefreshStatus()
+        {
+            _updatingUi = true;
+            try
+            {
+                var hdt = HdtLocator.Inspect(_settings.CustomHdtExePath);
+                var pluginsDir = HdtLocator.GetDefaultPluginsDirectory();
+                var portableDir = Path.Combine(_launcher.LoaderDirectory, "Plugins");
+                var dllCount = HdtLocator.CountPluginDlls(pluginsDir, portableDir);
+
+                if (!hdt.Found)
+                {
+                    _hdtStatusText.Text = AppLocalization.T("Hearthstone Deck Tracker не найден", "Hearthstone Deck Tracker not found");
+                    _hdtStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0x7A, 0x7A));
+                    _hdtPathText.Text = AppLocalization.T("Нажмите «Указать HDT вручную...»", "Click 'Browse HDT...' to select HearthstoneDeckTracker.exe");
+                    _primaryLaunchButton.IsEnabled = false;
+                    _managePluginsButton.IsEnabled = false;
+                }
+                else if (hdt.IsRunning && hdt.IsLoaderAttached)
+                {
+                    _hdtStatusText.Text = AppLocalization.T(
+                        "HDT v" + hdt.Version + " запущен (плагины активны, PID " + hdt.ProcessId + ")",
+                        "HDT v" + hdt.Version + " running (plugins active, PID " + hdt.ProcessId + ")");
+                    _hdtStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0x5A, 0xE0, 0x93));
+                    _hdtPathText.Text = hdt.ExePath;
+                    _primaryLaunchButton.Content = AppLocalization.T("Показать окно HDT", "Focus HDT Window");
+                    _primaryLaunchButton.IsEnabled = true;
+                    _managePluginsButton.IsEnabled = true;
+                }
+                else if (hdt.IsRunning)
+                {
+                    _hdtStatusText.Text = AppLocalization.T(
+                        "HDT v" + hdt.Version + " запущен БЕЗ плагинов (PID " + hdt.ProcessId + ")",
+                        "HDT v" + hdt.Version + " running WITHOUT plugins (PID " + hdt.ProcessId + ")");
+                    _hdtStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0xF5, 0xC6, 0x62));
+                    _hdtPathText.Text = hdt.ExePath;
+                    _primaryLaunchButton.Content = AppLocalization.T("Перезапустить HDT с плагинами", "Restart HDT with Plugins");
+                    _primaryLaunchButton.IsEnabled = true;
+                    _managePluginsButton.IsEnabled = false;
+                }
+                else
+                {
+                    _hdtStatusText.Text = AppLocalization.T(
+                        "HDT v" + hdt.Version + " найден (не запущен)",
+                        "HDT v" + hdt.Version + " found (not running)");
+                    _hdtStatusText.Foreground = Brushes.White;
+                    _hdtPathText.Text = hdt.ExePath;
+                    _primaryLaunchButton.Content = AppLocalization.T("Запустить HDT с плагинами", "Launch HDT with Plugins");
+                    _primaryLaunchButton.IsEnabled = true;
+                    _managePluginsButton.IsEnabled = false;
+                }
+
+                _pluginsCountText.Text = string.Format(
+                    AppLocalization.T("Файлов .dll в папке Plugins: {0}  ({1})", ".dll files in Plugins folder: {0}  ({1})"),
+                    dllCount,
+                    pluginsDir);
+
+                var autostart = SystemIntegration.IsLoaderAutostartEnabled();
+                _autostartCheck.IsChecked = autostart;
+                _autostartWarningText.Visibility = autostart && SystemIntegration.IsHdtNativeAutostartEnabled()
+                    ? Visibility.Visible
+                    : Visibility.Collapsed;
+
+                _autoRestartCheck.IsChecked = _settings.AutoRestartIfRunningWithoutLoader;
+            }
+            finally
+            {
+                _updatingUi = false;
+            }
+        }
+
+        private void OnLaunchClick(object sender, RoutedEventArgs e)
+        {
+            var res = _launcher.Launch(_settings, allowRestartWithoutPrompt: true);
+            if (res.Status == LaunchStatus.Launched || res.Status == LaunchStatus.AlreadyRunningWithLoader)
+            {
+                ShowBanner(
+                    AppLocalization.T("HDT запущен с поддержкой плагинов.", "HDT is running with plugin support."),
+                    isError: false);
+                RefreshStatus();
+            }
+            else
+            {
+                ShowBanner(res.Message, isError: true);
+                RefreshStatus();
+            }
+        }
+
+        private void OnManagePluginsClick(object sender, RoutedEventArgs e)
+        {
+            var hdt = HdtLocator.Inspect(_settings.CustomHdtExePath);
+            if (hdt.IsRunning && hdt.IsLoaderAttached)
+            {
+                HdtLocator.FocusProcessWindow(hdt.ProcessId);
+                HdtLocator.SignalShowPluginManager(hdt.ProcessId);
+            }
+        }
+
+        private void OnOpenPluginsFolderClick(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                var dir = HdtLocator.GetDefaultPluginsDirectory();
+                Directory.CreateDirectory(dir);
+                Process.Start(new ProcessStartInfo("explorer.exe", "\"" + dir + "\"") { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                ShowBanner(ex.Message, isError: true);
+            }
+        }
+
+        private void OnCreateShortcutClick(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                var exe = Assembly.GetExecutingAssembly().Location;
+                var hdt = HdtLocator.Inspect(_settings.CustomHdtExePath);
+                var path = SystemIntegration.CreateDesktopShortcut(exe, hdt.Found ? hdt.ExePath : null);
+                ShowBanner(
+                    AppLocalization.T("Ярлык создан: ", "Shortcut created: ") + path,
+                    isError: false);
+            }
+            catch (Exception ex)
+            {
+                ShowBanner(ex.Message, isError: true);
+            }
+        }
+
+        private void OnBrowseHdtClick(object sender, RoutedEventArgs e)
+        {
+            var dlg = new OpenFileDialog
+            {
+                Title = "Select HearthstoneDeckTracker.exe",
+                Filter = "HearthstoneDeckTracker.exe|HearthstoneDeckTracker.exe|Executable (*.exe)|*.exe"
+            };
+            if (dlg.ShowDialog(this) == true)
+            {
+                _settings.CustomHdtExePath = dlg.FileName;
+                _settings.Save();
+                RefreshStatus();
+            }
+        }
+
+        private void OnAutostartToggled(object sender, RoutedEventArgs e)
+        {
+            if (_updatingUi)
+                return;
+
+            try
+            {
+                var enabled = _autostartCheck.IsChecked == true;
+                SystemIntegration.SetLoaderAutostart(enabled, Assembly.GetExecutingAssembly().Location);
+                RefreshStatus();
+            }
+            catch (Exception ex)
+            {
+                ShowBanner(ex.Message, isError: true);
+                RefreshStatus();
+            }
+        }
+
+        private void OnAutoRestartToggled(object sender, RoutedEventArgs e)
+        {
+            if (_updatingUi)
+                return;
+
+            _settings.AutoRestartIfRunningWithoutLoader = _autoRestartCheck.IsChecked == true;
+            _settings.Save();
+        }
+
+        private void OnLanguageChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_updatingUi)
+                return;
+
+            if (_langCombo.SelectedItem is ComboBoxItem item)
+            {
+                var lang = item.Tag as string ?? string.Empty;
+                if (!string.Equals(_settings.Language, lang, StringComparison.OrdinalIgnoreCase))
+                {
+                    _settings.Language = lang;
+                    _settings.Save();
+                    AppLocalization.ApplyLanguage(lang);
+                    BuildLayout();
+                    RefreshStatus();
+                }
+            }
+        }
+
+        private void OnUninstallClick(object sender, RoutedEventArgs e)
+        {
+            var hdt = HdtLocator.Inspect(_settings.CustomHdtExePath);
+            if (hdt.IsRunning && hdt.IsLoaderAttached)
+            {
+                ShowBanner(
+                    AppLocalization.T("Сначала закройте HDT, чтобы удалить HdtPluginBootstrap.dll.", "Close HDT first before removing HdtPluginBootstrap.dll."),
+                    isError: true);
+                return;
+            }
+
+            try
+            {
+                SystemIntegration.SetLoaderAutostart(false, Assembly.GetExecutingAssembly().Location);
+                if (hdt.Found && !BootstrapStager.RemoveStaged(hdt.ExePath, out var err))
+                {
+                    ShowBanner(err, isError: true);
+                    return;
+                }
+
+                ShowBanner(
+                    AppLocalization.T("Интеграция с HDT очищена (автозапуск отключён, bootstrap удалён).", "HDT integration cleaned up (autostart disabled, bootstrap removed)."),
+                    isError: false);
+                RefreshStatus();
+            }
+            catch (Exception ex)
+            {
+                ShowBanner(ex.Message, isError: true);
+            }
+        }
+
+        private async Task CheckUpdatesAsync()
+        {
+            var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 0, 0, 0);
+            var check = await UpdateChecker.CheckLatestAsync(ver);
+            if (check.UpdateAvailable)
+            {
+                Dispatcher.Invoke(() =>
+                {
+                    _updateUrl = check.ReleaseUrl;
+                    ShowBanner(
+                        AppLocalization.T(
+                            "Доступна новая версия HDT-Plugin-Loader (" + check.LatestVersion + ") — нажмите здесь, чтобы открыть релиз.",
+                            "A new version of HDT-Plugin-Loader (" + check.LatestVersion + ") is available — click here to open releases."),
+                        isError: false,
+                        clickable: true);
+                });
+            }
+        }
+
+        private void ShowBanner(string message, bool isError, bool clickable = false)
+        {
+            _bannerText.Text = message;
+            _bannerBorder.Background = new SolidColorBrush(isError
+                ? Color.FromRgb(0x3A, 0x26, 0x28)
+                : Color.FromRgb(0x1E, 0x33, 0x29));
+            _bannerBorder.BorderBrush = new SolidColorBrush(isError
+                ? Color.FromRgb(0xC9, 0x51, 0x5A)
+                : Color.FromRgb(0x47, 0xB8, 0x7A));
+            _bannerBorder.Cursor = clickable ? System.Windows.Input.Cursors.Hand : System.Windows.Input.Cursors.Arrow;
+            _bannerBorder.Visibility = Visibility.Visible;
+        }
+
+        private void SelectLanguageCombo()
+        {
+            _updatingUi = true;
+            try
+            {
+                foreach (ComboBoxItem item in _langCombo.Items)
+                {
+                    if (string.Equals(item.Tag as string ?? string.Empty, _settings.Language ?? string.Empty, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _langCombo.SelectedItem = item;
+                        return;
+                    }
+                }
+                _langCombo.SelectedIndex = 0;
+            }
+            finally
+            {
+                _updatingUi = false;
+            }
+        }
+
+        private static Button CreateButton(string text, RoutedEventHandler onClick, bool isAccent = false)
+        {
+            var btn = new Button
+            {
+                Content = text,
+                Padding = new Thickness(12, 7, 12, 7),
+                Margin = new Thickness(0, 0, 8, 6),
+                Foreground = Brushes.White,
+                Background = new SolidColorBrush(isAccent
+                    ? Color.FromRgb(0x2F, 0x6F, 0xED)
+                    : Color.FromRgb(0x2F, 0x36, 0x45)),
+                BorderBrush = new SolidColorBrush(isAccent
+                    ? Color.FromRgb(0x46, 0x82, 0xF5)
+                    : Color.FromRgb(0x45, 0x4E, 0x63)),
+                BorderThickness = new Thickness(1),
+                Cursor = System.Windows.Input.Cursors.Hand
+            };
+            btn.Click += onClick;
+            return btn;
+        }
+
+        private void TryApplyWindowIcon()
+        {
+            try
+            {
+                Icon = System.Windows.Media.Imaging.BitmapFrame.Create(
+                    new Uri("pack://application:,,,/Assets/app.ico", UriKind.Absolute));
+            }
+            catch
+            {
+                // Keep default icon if resource lookup fails.
+            }
+        }
+
+        private static string GetVersionString()
+        {
+            var v = Assembly.GetExecutingAssembly().GetName().Version;
+            return v == null ? "1.0.0" : v.Major + "." + v.Minor + "." + Math.Max(0, v.Build);
+        }
+
+        private static void OpenUrl(string url)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            }
+            catch
+            {
+                // Ignore browser open failure.
+            }
+        }
+    }
+}
