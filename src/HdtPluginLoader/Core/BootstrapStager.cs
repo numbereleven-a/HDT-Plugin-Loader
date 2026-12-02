@@ -19,6 +19,86 @@ namespace HdtPluginLoader.Core
         public string Error { get; set; } = string.Empty;
     }
 
+    public sealed class LaunchedProcess : IDisposable
+    {
+        private const uint WaitObject0 = 0x00000000;
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        private IntPtr _processHandle;
+        private Process _managedProcess;
+
+        internal LaunchedProcess(int pid, IntPtr processHandle)
+        {
+            Id = pid;
+            _processHandle = processHandle;
+        }
+
+        internal LaunchedProcess(Process managedProcess)
+        {
+            _managedProcess = managedProcess ?? throw new ArgumentNullException(nameof(managedProcess));
+            Id = managedProcess.Id;
+        }
+
+        public int Id { get; }
+
+        public bool TryGetExitCode(out int? exitCode)
+        {
+            exitCode = null;
+            if (_processHandle != IntPtr.Zero)
+            {
+                if (WaitForSingleObject(_processHandle, 0) != WaitObject0)
+                    return false;
+
+                if (GetExitCodeProcess(_processHandle, out var rawCode))
+                    exitCode = unchecked((int)rawCode);
+
+                return true;
+            }
+
+            if (_managedProcess != null)
+            {
+                try
+                {
+                    if (!_managedProcess.HasExited)
+                        return false;
+                    exitCode = _managedProcess.ExitCode;
+                    return true;
+                }
+                catch
+                {
+                    return true;
+                }
+            }
+
+            return true;
+        }
+
+        public void Dispose()
+        {
+            if (_processHandle != IntPtr.Zero)
+            {
+                CloseHandle(_processHandle);
+                _processHandle = IntPtr.Zero;
+            }
+
+            if (_managedProcess != null)
+            {
+                _managedProcess.Dispose();
+                _managedProcess = null;
+            }
+        }
+    }
+
     public static class BootstrapStager
     {
         public const string BootstrapFileName = "HdtPluginBootstrap.dll";
@@ -191,7 +271,7 @@ namespace HdtPluginLoader.Core
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool CloseHandle(IntPtr hObject);
 
-        public static Process StartDetachedProcess(ProcessStartInfo psi)
+        public static LaunchedProcess StartDetachedProcess(ProcessStartInfo psi)
         {
             if (psi == null)
                 throw new ArgumentNullException(nameof(psi));
@@ -218,13 +298,12 @@ namespace HdtPluginLoader.Core
                 {
                     var pid = pi.dwProcessId;
                     if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
-                    if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
-                    return Process.GetProcessById(pid);
+                    return new LaunchedProcess(pid, pi.hProcess);
                 }
             }
             catch
             {
-                // Fall back to standard Process.Start below.
+                // Fall back to standard Process.Start below only when CreateProcessW did not launch the process.
             }
             finally
             {
@@ -232,7 +311,8 @@ namespace HdtPluginLoader.Core
                     envHandle.Free();
             }
 
-            return Process.Start(psi);
+            var fallback = Process.Start(psi);
+            return fallback == null ? null : new LaunchedProcess(fallback);
         }
 
         public static byte[] BuildUnicodeEnvironmentBlock(System.Collections.Specialized.StringDictionary env)

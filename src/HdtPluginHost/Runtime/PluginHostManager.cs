@@ -65,6 +65,7 @@ namespace HdtPluginHost.Runtime
             _rewriter = rewriter ?? new PluginAssemblyRewriter(searchDirectories: searchDirs);
 
             ShimRuntime.IsPluginAssemblyEnabled = IsAssemblyEnabled;
+            ShimRuntime.IsSubscriberEnabled = IsSubscriberEnabled;
             ShimRuntime.ErrorLogger = (msg, ex) => HostLogger.Error(msg, ex);
             ShimRuntime.WarnLogger = msg => HostLogger.Warn(msg);
 
@@ -141,7 +142,7 @@ namespace HdtPluginHost.Runtime
                 return;
 
             record.IsEnabled = enabled;
-            _configStore.SetEnabledState(record.PluginId, record.FileName, enabled);
+            _configStore.SetEnabledState(record.PluginId, record.FileName, enabled, record.Name);
 
             if (record.Instance == null)
             {
@@ -325,9 +326,12 @@ namespace HdtPluginHost.Runtime
                     }
                     else
                     {
-                        var instance = Activator.CreateInstance(type) as IPlugin;
-                        record.Instance = instance;
-                        record.RefreshMetadataFromInstance();
+                        using (ShimRuntime.PushPluginScope(type, null))
+                        {
+                            var instance = Activator.CreateInstance(type) as IPlugin;
+                            record.Instance = instance;
+                            record.RefreshMetadataFromInstance();
+                        }
                     }
                 }
                 catch (Exception ex)
@@ -337,7 +341,7 @@ namespace HdtPluginHost.Runtime
                     HostLogger.Error("Failed to instantiate plugin '" + typeName + "' from " + fileName, unwrapped);
                 }
 
-                record.IsEnabled = _configStore.ResolveEnabledState(pluginId, fileName);
+                record.IsEnabled = _configStore.ResolveEnabledState(pluginId, fileName, record.Name);
 
                 lock (_sync)
                 {
@@ -392,9 +396,12 @@ namespace HdtPluginHost.Runtime
             try
             {
                 record.LastError = string.Empty;
-                UpdateAssemblyEnabledFlag(record.Assembly, forceEnabled: true);
-                record.Instance.OnLoad();
                 record.IsLoaded = true;
+                UpdateAssemblyEnabledFlag(record.Assembly, forceEnabled: true);
+                using (ShimRuntime.PushPluginScope(record.Instance.GetType(), record.Instance))
+                {
+                    record.Instance.OnLoad();
+                }
                 record.RefreshMetadataFromInstance();
                 record.SafeGetMenuItem();
                 HostLogger.Info(string.Format("Plugin loaded: {0} v{1} ({2})", record.Name, record.DisplayVersion, record.FileName));
@@ -455,6 +462,49 @@ namespace HdtPluginHost.Runtime
                     HostLogger.ErrorThrottled("update_" + record.PluginId, "Plugin OnUpdate failed for " + record.Name, ex, 30);
                 }
             }
+        }
+
+        private bool IsSubscriberEnabled(PluginSubscriberOwner owner)
+        {
+            if (owner == null)
+                return true;
+
+            lock (_sync)
+            {
+                // 1. Exact plugin instance match (distinguishes multiple plugins inside the same DLL)
+                if (owner.PluginInstance != null)
+                {
+                    for (var i = 0; i < _plugins.Count; i++)
+                    {
+                        var p = _plugins[i];
+                        if (ReferenceEquals(p.Instance, owner.PluginInstance))
+                            return p.IsEnabled && p.IsLoaded;
+                    }
+                }
+
+                // 2. Concrete plugin type match (handles static methods/bridges declared on a plugin type)
+                if (owner.OwnerType != null)
+                {
+                    var matchedAnyType = false;
+                    for (var i = 0; i < _plugins.Count; i++)
+                    {
+                        var p = _plugins[i];
+                        var instType = p.Instance?.GetType();
+                        if (instType != null && (instType == owner.OwnerType || string.Equals(p.PluginTypeName, owner.OwnerType.FullName, StringComparison.Ordinal)))
+                        {
+                            matchedAnyType = true;
+                            if (p.IsEnabled && p.IsLoaded)
+                                return true;
+                        }
+                    }
+
+                    if (matchedAnyType)
+                        return false;
+                }
+            }
+
+            // 3. Fallback to assembly-level enabled state for shared helpers outside plugin scope
+            return IsAssemblyEnabled(owner.Assembly);
         }
 
         private bool IsAssemblyEnabled(Assembly assembly)

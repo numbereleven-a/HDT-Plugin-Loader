@@ -487,7 +487,7 @@ namespace HdtPluginLoader.UI
 
         private async Task CheckUpdatesAsync()
         {
-            var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 0, 0, 0);
+            var ver = GetCurrentAppVersion();
             var check = await UpdateChecker.CheckLatestAsync(ver);
             if (check.UpdateAvailable)
             {
@@ -572,9 +572,31 @@ namespace HdtPluginLoader.UI
             }
         }
 
-        private static string GetVersionString()
+        public static Version GetCurrentAppVersion(Assembly assembly = null)
         {
-            var v = Assembly.GetExecutingAssembly().GetName().Version;
+            var asm = assembly ?? Assembly.GetExecutingAssembly();
+            var infoAttr = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>();
+            if (infoAttr != null && UpdateChecker.TryParseVersion(infoAttr.InformationalVersion, out var parsed))
+                return parsed;
+
+            return asm.GetName().Version ?? new Version(1, 0, 0, 0);
+        }
+
+        public static string GetVersionString(Assembly assembly = null)
+        {
+            var asm = assembly ?? Assembly.GetExecutingAssembly();
+            var infoAttr = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>();
+            if (!string.IsNullOrWhiteSpace(infoAttr?.InformationalVersion))
+            {
+                var raw = infoAttr.InformationalVersion.Trim();
+                var plusIndex = raw.IndexOf('+');
+                if (plusIndex > 0)
+                    raw = raw.Substring(0, plusIndex);
+                if (!string.IsNullOrWhiteSpace(raw))
+                    return raw;
+            }
+
+            var v = asm.GetName().Version;
             return v == null ? "1.0.0" : v.Major + "." + v.Minor + "." + Math.Max(0, v.Build);
         }
 

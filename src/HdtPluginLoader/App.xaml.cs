@@ -80,7 +80,7 @@ namespace HdtPluginLoader
                         }
 
                         MessageBox.Show(retry.Message, "HDT Plugin Loader", MessageBoxButton.OK, MessageBoxImage.Error);
-                        ShowSettingsWindow(settings, launcher, retry.Message);
+                        ShowSettingsWindow(settings, launcher, retry.Message, exitCode: 1);
                         return;
                     }
 
@@ -98,16 +98,16 @@ namespace HdtPluginLoader
                 case LaunchStatus.LoaderFilesMissing:
                 case LaunchStatus.Error:
                 default:
-                    ShowSettingsWindow(settings, launcher, result.Message);
+                    ShowSettingsWindow(settings, launcher, result.Message, exitCode: 1);
                     return;
             }
         }
 
-        private void ShowSettingsWindow(LauncherSettings settings, HdtLauncherService launcher, string initialBanner = null)
+        private void ShowSettingsWindow(LauncherSettings settings, HdtLauncherService launcher, string initialBanner = null, int exitCode = 0)
         {
             var window = new LauncherWindow(settings, launcher, initialBanner);
             MainWindow = window;
-            window.Closed += (_, __) => Shutdown(0);
+            window.Closed += (_, __) => Shutdown(exitCode);
             window.Show();
         }
 

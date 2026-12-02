@@ -281,19 +281,61 @@ namespace HdtPluginHost.Rewriting
             }
         }
 
-        private static bool ImplementsIPlugin(TypeDefinition type)
+        private static bool ImplementsIPlugin(TypeDefinition type, HashSet<string> visited = null)
         {
-            if (!type.HasInterfaces)
+            if (type == null)
                 return false;
 
-            foreach (var iface in type.Interfaces)
+            if (visited == null)
+                visited = new HashSet<string>(StringComparer.Ordinal);
+
+            if (!visited.Add(type.FullName))
+                return false;
+
+            if (type.HasInterfaces)
             {
-                var ifaceType = iface.InterfaceType;
-                if (ifaceType != null && string.Equals(ifaceType.FullName, IPluginFullName, StringComparison.Ordinal))
+                foreach (var iface in type.Interfaces)
+                {
+                    var ifaceType = iface.InterfaceType;
+                    if (ifaceType == null)
+                        continue;
+
+                    if (string.Equals(ifaceType.FullName, IPluginFullName, StringComparison.Ordinal))
+                        return true;
+
+                    var resolvedIface = TryResolveTypeDefinition(ifaceType);
+                    if (resolvedIface != null && ImplementsIPlugin(resolvedIface, visited))
+                        return true;
+                }
+            }
+
+            if (type.BaseType != null
+                && !string.Equals(type.BaseType.FullName, "System.Object", StringComparison.Ordinal))
+            {
+                var resolvedBase = TryResolveTypeDefinition(type.BaseType);
+                if (resolvedBase != null && ImplementsIPlugin(resolvedBase, visited))
                     return true;
             }
 
             return false;
+        }
+
+        private static TypeDefinition TryResolveTypeDefinition(TypeReference typeRef)
+        {
+            if (typeRef == null)
+                return null;
+
+            if (typeRef is TypeDefinition td)
+                return td;
+
+            try
+            {
+                return typeRef.Resolve();
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         private DefaultAssemblyResolver CreateResolver(string primaryDirectory)

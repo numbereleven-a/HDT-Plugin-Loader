@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq.Expressions;
 using System.Reflection;
 using HarmonyLib;
 using HdtPluginHost.Diagnostics;
@@ -24,14 +25,21 @@ namespace HdtPluginHost.Events
 
         private static int _predamageTagValue = 318;
         private static FieldInfo _gehGameField;
+        private static FieldInfo _gehLastGameStartField;
         private static PropertyInfo _gameStatsProp;
         private static PropertyInfo _gameEntitiesProp;
         private static PropertyInfo _gameCurrentModeProp;
         private static MethodInfo _databaseGetCardFromId;
 
+        [ThreadStatic]
+        private static int _saveDeckUpdateDepth;
+
         private readonly object _sync = new object();
         private Harmony _harmony;
         private EventBridgeStatus _status = new EventBridgeStatus();
+        private object _deckListInstance;
+        private EventInfo _activeDeckChangedEvent;
+        private Delegate _activeDeckChangedHandler;
 
         public EventBridgeStatus Status
         {
@@ -70,6 +78,7 @@ namespace HdtPluginHost.Events
                     // Core lifecycle events (used by TurnWarning, OpponentMemory, HistoryCombatSimulation, and most plugins)
                     TryPatch(status, "OnGameStart",
                         FindMethod(gehType, "HandleGameStart"),
+                        prefix: nameof(PrefixGameStart),
                         postfix: nameof(PostfixGameStart));
 
                     TryPatch(status, "OnGameEnd",
@@ -143,6 +152,20 @@ namespace HdtPluginHost.Events
                     TryPatch(status, "OnOpponentCreateInPlay", FindMethod(gehType, "HandleOpponentCreateInPlay"), postfix: nameof(PostfixOpponentCreateInPlay));
                     TryPatch(status, "OnOpponentDeckToPlay", FindMethod(gehType, "HandleOpponentDeckToPlay"), postfix: nameof(PostfixOpponentDeckToPlay));
 
+                    // DeckManagerEvents (ActiveDeckChanged + SaveDeck / DeleteDeck)
+                    TrySubscribeActiveDeckChanged(status, hdtAssembly);
+                    var deckManagerType = hdtAssembly.GetType("Hearthstone_Deck_Tracker.DeckManager", throwOnError: false);
+                    var saveDeckCreate = FindStaticMethod(deckManagerType, "SaveDeck", parameterCount: 1);
+                    if (saveDeckCreate != null)
+                        TryPatch(status, "OnDeckCreated", saveDeckCreate, postfix: nameof(PostfixDeckCreated));
+                    var saveDeckUpdate = FindStaticMethod(deckManagerType, "SaveDeck", parameterCount: 3);
+                    if (saveDeckUpdate != null)
+                        TryPatch(status, "OnDeckUpdated", saveDeckUpdate, prefix: nameof(PrefixDeckUpdated), postfix: nameof(PostfixDeckUpdated), finalizer: nameof(FinalizerDeckUpdated));
+                    var mainWindowType = hdtAssembly.GetType("Hearthstone_Deck_Tracker.Windows.MainWindow", throwOnError: false);
+                    var deleteDeck = FindMethod(mainWindowType, "DeleteDeck", parameterCount: 2);
+                    if (deleteDeck != null)
+                        TryPatch(status, "OnDeckDeleted", deleteDeck, postfix: nameof(PostfixDeckDeleted));
+
                     HostLogger.Info(string.Format(
                         "EventBridge installed: {0}/{1} hooks active{2}.",
                         status.ActiveHooks,
@@ -167,6 +190,24 @@ namespace HdtPluginHost.Events
             {
                 try
                 {
+                    if (_activeDeckChangedEvent != null && _activeDeckChangedHandler != null)
+                    {
+                        try
+                        {
+                            _activeDeckChangedEvent.RemoveEventHandler(_deckListInstance, _activeDeckChangedHandler);
+                        }
+                        catch
+                        {
+                            // Ignore unsubscribe failure during teardown.
+                        }
+                        finally
+                        {
+                            _deckListInstance = null;
+                            _activeDeckChangedEvent = null;
+                            _activeDeckChangedHandler = null;
+                        }
+                    }
+
                     _harmony?.UnpatchAll(HarmonyId);
                 }
                 catch (Exception ex)
@@ -180,7 +221,7 @@ namespace HdtPluginHost.Events
             }
         }
 
-        private void TryPatch(EventBridgeStatus status, string hookName, MethodBase target, string prefix = null, string postfix = null)
+        private void TryPatch(EventBridgeStatus status, string hookName, MethodBase target, string prefix = null, string postfix = null, string finalizer = null)
         {
             status.TotalHooks++;
             if (target == null)
@@ -197,8 +238,11 @@ namespace HdtPluginHost.Events
                 var post = string.IsNullOrEmpty(postfix)
                     ? null
                     : new HarmonyMethod(typeof(HdtEventBridge).GetMethod(postfix, BindingFlags.NonPublic | BindingFlags.Static));
+                var fin = string.IsNullOrEmpty(finalizer)
+                    ? null
+                    : new HarmonyMethod(typeof(HdtEventBridge).GetMethod(finalizer, BindingFlags.NonPublic | BindingFlags.Static));
 
-                _harmony.Patch(target, prefix: pre, postfix: post);
+                _harmony.Patch(target, prefix: pre, postfix: post, finalizer: fin);
                 status.ActiveHooks++;
                 status.ActiveHookNames.Add(hookName);
             }
@@ -209,21 +253,99 @@ namespace HdtPluginHost.Events
             }
         }
 
-        private static MethodInfo FindMethod(Type type, string name)
+        private void TrySubscribeActiveDeckChanged(EventBridgeStatus status, Assembly hdtAssembly)
+        {
+            status.TotalHooks++;
+            try
+            {
+                var deckListType = hdtAssembly.GetType("Hearthstone_Deck_Tracker.DeckList", throwOnError: false);
+                if (deckListType == null)
+                {
+                    status.MissingHookNames.Add("OnDeckSelected");
+                    return;
+                }
+
+                var ev = deckListType.GetEvent("ActiveDeckChanged", AnyInstance | AnyStatic);
+                if (ev == null)
+                {
+                    status.MissingHookNames.Add("OnDeckSelected");
+                    return;
+                }
+
+                object instance = null;
+                if (!ev.AddMethod.IsStatic)
+                {
+                    var instProp = deckListType.GetProperty("Instance", AnyStatic);
+                    var instField = deckListType.GetField("_instance", AnyStatic) ?? deckListType.GetField("Instance", AnyStatic);
+                    instance = instProp != null ? instProp.GetValue(null, null) : instField?.GetValue(null);
+                    if (instance == null)
+                    {
+                        status.MissingHookNames.Add("OnDeckSelected");
+                        return;
+                    }
+                }
+
+                var handlerType = ev.EventHandlerType;
+                var invokeMethod = handlerType?.GetMethod("Invoke");
+                var invokeParams = invokeMethod?.GetParameters();
+                if (invokeParams == null || invokeParams.Length != 1)
+                {
+                    status.MissingHookNames.Add("OnDeckSelected");
+                    return;
+                }
+
+                var param = Expression.Parameter(invokeParams[0].ParameterType, "deck");
+                var targetMethod = typeof(HdtEventBridge).GetMethod(nameof(OnActiveDeckChanged), BindingFlags.NonPublic | BindingFlags.Static);
+                var call = Expression.Call(targetMethod, Expression.Convert(param, typeof(object)));
+                var handler = Expression.Lambda(handlerType, call, param).Compile();
+
+                ev.AddEventHandler(instance, handler);
+                _deckListInstance = instance;
+                _activeDeckChangedEvent = ev;
+                _activeDeckChangedHandler = handler;
+
+                status.ActiveHooks++;
+                status.ActiveHookNames.Add("OnDeckSelected");
+            }
+            catch (Exception ex)
+            {
+                status.MissingHookNames.Add("OnDeckSelected");
+                HostLogger.Error("Failed to subscribe to DeckList.ActiveDeckChanged.", ex);
+            }
+        }
+
+        private static MethodInfo FindMethod(Type type, string name, int? parameterCount = null)
         {
             if (type == null || string.IsNullOrEmpty(name))
                 return null;
 
-            MethodInfo best = null;
             foreach (var m in type.GetMethods(AnyInstance | BindingFlags.DeclaredOnly))
             {
                 if (!string.Equals(m.Name, name, StringComparison.Ordinal))
                     continue;
-                best = m;
-                break;
+                if (parameterCount.HasValue && m.GetParameters().Length != parameterCount.Value)
+                    continue;
+                return m;
             }
 
-            return best;
+            return null;
+        }
+
+        private static MethodInfo FindStaticMethod(Type type, string name, int? parameterCount = null)
+        {
+            if (type == null || string.IsNullOrEmpty(name))
+                return null;
+
+            foreach (var m in type.GetMethods(AnyStatic | BindingFlags.DeclaredOnly))
+            {
+                if (!string.Equals(m.Name, name, StringComparison.Ordinal))
+                    continue;
+                if (parameterCount.HasValue && m.GetParameters().Length != parameterCount.Value)
+                    continue;
+                return m;
+            }
+
+            return null;
         }
 
         private static void ResolvePredamageTagValue()
@@ -254,6 +376,7 @@ namespace HdtPluginHost.Events
         {
             var gehType = hdtAssembly.GetType("Hearthstone_Deck_Tracker.GameEventHandler", throwOnError: false);
             _gehGameField = gehType?.GetField("_game", AnyInstance);
+            _gehLastGameStartField = gehType?.GetField("_lastGameStart", AnyInstance);
 
             var gameV2Type = hdtAssembly.GetType("Hearthstone_Deck_Tracker.Hearthstone.GameV2", throwOnError: false);
             _gameStatsProp = gameV2Type?.GetProperty("CurrentGameStats", AnyInstance);
@@ -328,9 +451,81 @@ namespace HdtPluginHost.Events
             __state = HasCurrentGameStats(__instance);
         }
 
-        private static void PostfixGameStart()
+        private static DateTime ReadLastGameStart(object gameEventHandler)
         {
+            try
+            {
+                if (gameEventHandler == null || _gehLastGameStartField == null)
+                    return DateTime.MinValue;
+                var val = _gehLastGameStartField.GetValue(gameEventHandler);
+                return val is DateTime dt ? dt : DateTime.MinValue;
+            }
+            catch
+            {
+                return DateTime.MinValue;
+            }
+        }
+
+        private static void PrefixGameStart(object __instance, out DateTime __state)
+        {
+            __state = ReadLastGameStart(__instance);
+        }
+
+        private static void PostfixGameStart(object __instance, DateTime __state)
+        {
+            // HDT ignores duplicate HandleGameStart calls within 5 seconds by returning before
+            // updating _lastGameStart. Only dispatch OnGameStart when HDT accepted the start.
+            if (_gehLastGameStartField != null)
+            {
+                var after = ReadLastGameStart(__instance);
+                if (after == __state)
+                    return;
+            }
+
             ShimEventDispatcher.RaiseGameStart();
+        }
+
+        private static void OnActiveDeckChanged(object deck)
+        {
+            try
+            {
+                ShimEventDispatcher.RaiseDeckSelected(deck);
+            }
+            catch (Exception ex)
+            {
+                HostLogger.ErrorThrottled("deck_selected", "OnActiveDeckChanged dispatch failed.", ex);
+            }
+        }
+
+        private static void PostfixDeckCreated(object __0)
+        {
+            if (_saveDeckUpdateDepth > 0 || __0 == null)
+                return;
+            ShimEventDispatcher.RaiseDeckCreated(__0);
+        }
+
+        private static void PrefixDeckUpdated()
+        {
+            _saveDeckUpdateDepth++;
+        }
+
+        private static void PostfixDeckUpdated(object __1)
+        {
+            if (__1 != null)
+                ShimEventDispatcher.RaiseDeckUpdated(__1);
+        }
+
+        private static Exception FinalizerDeckUpdated(Exception __exception)
+        {
+            if (_saveDeckUpdateDepth > 0)
+                _saveDeckUpdateDepth--;
+            return __exception;
+        }
+
+        private static void PostfixDeckDeleted(object __0)
+        {
+            if (__0 != null)
+                ShimEventDispatcher.RaiseDeckDeleted(__0);
         }
 
         private static void PostfixGameEnd(bool __state)

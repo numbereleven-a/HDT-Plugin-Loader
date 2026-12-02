@@ -39,7 +39,8 @@ namespace HdtPluginLoader.Core
         {
             var info = new HdtInstallationInfo();
 
-            var running = FindRunningHdtProcess();
+            var processName = GetTargetProcessName(customExePath);
+            var running = FindRunningHdtProcess(processName);
             if (running != null)
             {
                 try
@@ -65,6 +66,25 @@ namespace HdtPluginLoader.Core
                 info.Version = ReadFileVersion(info.ExePath);
 
             return info;
+        }
+
+        internal static string GetTargetProcessName(string exePath)
+        {
+            if (!string.IsNullOrWhiteSpace(exePath))
+            {
+                try
+                {
+                    var name = Path.GetFileNameWithoutExtension(exePath.Trim());
+                    if (!string.IsNullOrWhiteSpace(name))
+                        return name;
+                }
+                catch
+                {
+                    // Fall back to default HDT process name on invalid path syntax.
+                }
+            }
+
+            return "HearthstoneDeckTracker";
         }
 
         public static string FindInstalledExePath(string customExePath = null, string localAppDataOverride = null)
@@ -179,9 +199,10 @@ namespace HdtPluginLoader.Core
             }
         }
 
-        public static Process FindRunningHdtProcess()
+        public static Process FindRunningHdtProcess(string processName = "HearthstoneDeckTracker")
         {
-            var procs = Process.GetProcessesByName("HearthstoneDeckTracker");
+            var name = string.IsNullOrWhiteSpace(processName) ? "HearthstoneDeckTracker" : processName;
+            var procs = Process.GetProcessesByName(name);
             Process selected = null;
             for (var i = 0; i < procs.Length; i++)
             {

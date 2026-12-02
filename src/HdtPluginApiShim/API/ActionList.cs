@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reflection;
+using Hearthstone_Deck_Tracker.Plugins;
 
 namespace Hearthstone_Deck_Tracker.API
 {
@@ -12,12 +13,12 @@ namespace Hearthstone_Deck_Tracker.API
 
         private sealed class Entry
         {
-            public readonly Assembly OwnerAssembly;
+            public readonly PluginSubscriberOwner Owner;
             public readonly Action<T> Action;
 
-            public Entry(Assembly ownerAssembly, Action<T> action)
+            public Entry(PluginSubscriberOwner owner, Action<T> action)
             {
-                OwnerAssembly = ownerAssembly;
+                Owner = owner;
                 Action = action;
             }
         }
@@ -54,7 +55,7 @@ namespace Hearthstone_Deck_Tracker.API
             for (var i = 0; i < snapshot.Length; i++)
             {
                 var entry = snapshot[i];
-                if (!ShimRuntime.IsEnabled(entry.OwnerAssembly))
+                if (!ShimRuntime.IsEnabled(entry.Owner))
                     continue;
 
                 var sw = Stopwatch.StartNew();
@@ -65,7 +66,7 @@ namespace Hearthstone_Deck_Tracker.API
                 catch (Exception ex)
                 {
                     ShimRuntime.LogError(
-                        "Error invoking plugin event handler (" + (entry.OwnerAssembly?.GetName().Name ?? "unknown") + ")",
+                        "Error invoking plugin event handler (" + DescribeOwner(entry.Owner) + ")",
                         ex);
                 }
                 finally
@@ -75,7 +76,7 @@ namespace Hearthstone_Deck_Tracker.API
                     if (maxMs > 0 && sw.ElapsedMilliseconds > maxMs)
                     {
                         ShimRuntime.LogWarn(
-                            "Plugin event handler (" + (entry.OwnerAssembly?.GetName().Name ?? "unknown") +
+                            "Plugin event handler (" + DescribeOwner(entry.Owner) +
                             ") took " + sw.ElapsedMilliseconds + " ms.");
                     }
                 }
@@ -96,6 +97,11 @@ namespace Hearthstone_Deck_Tracker.API
             lock (_sync)
                 _entries.Clear();
         }
+
+        private static string DescribeOwner(PluginSubscriberOwner owner)
+        {
+            return owner?.OwnerType?.Name ?? owner?.Assembly?.GetName().Name ?? "unknown";
+        }
     }
 
     public class ActionList
@@ -105,12 +111,12 @@ namespace Hearthstone_Deck_Tracker.API
 
         private sealed class Entry
         {
-            public readonly Assembly OwnerAssembly;
+            public readonly PluginSubscriberOwner Owner;
             public readonly Action Action;
 
-            public Entry(Assembly ownerAssembly, Action action)
+            public Entry(PluginSubscriberOwner owner, Action action)
             {
-                OwnerAssembly = ownerAssembly;
+                Owner = owner;
                 Action = action;
             }
         }
@@ -147,7 +153,7 @@ namespace Hearthstone_Deck_Tracker.API
             for (var i = 0; i < snapshot.Length; i++)
             {
                 var entry = snapshot[i];
-                if (!ShimRuntime.IsEnabled(entry.OwnerAssembly))
+                if (!ShimRuntime.IsEnabled(entry.Owner))
                     continue;
 
                 var sw = Stopwatch.StartNew();
@@ -158,7 +164,7 @@ namespace Hearthstone_Deck_Tracker.API
                 catch (Exception ex)
                 {
                     ShimRuntime.LogError(
-                        "Error invoking plugin event handler (" + (entry.OwnerAssembly?.GetName().Name ?? "unknown") + ")",
+                        "Error invoking plugin event handler (" + DescribeOwner(entry.Owner) + ")",
                         ex);
                 }
                 finally
@@ -168,7 +174,7 @@ namespace Hearthstone_Deck_Tracker.API
                     if (maxMs > 0 && sw.ElapsedMilliseconds > maxMs)
                     {
                         ShimRuntime.LogWarn(
-                            "Plugin event handler (" + (entry.OwnerAssembly?.GetName().Name ?? "unknown") +
+                            "Plugin event handler (" + DescribeOwner(entry.Owner) +
                             ") took " + sw.ElapsedMilliseconds + " ms.");
                     }
                 }
@@ -189,45 +195,120 @@ namespace Hearthstone_Deck_Tracker.API
             lock (_sync)
                 _entries.Clear();
         }
+
+        private static string DescribeOwner(PluginSubscriberOwner owner)
+        {
+            return owner?.OwnerType?.Name ?? owner?.Assembly?.GetName().Name ?? "unknown";
+        }
     }
 
     internal static class ActionListOwnerResolver
     {
         private static readonly Assembly ShimAssembly = typeof(ActionList).Assembly;
 
-        public static Assembly Resolve(Delegate del)
+        public static PluginSubscriberOwner Resolve(Delegate del)
         {
             if (del == null)
                 return null;
 
-            var declaringAsm = del.Method?.DeclaringType?.Assembly;
-            if (IsPluginCandidate(declaringAsm))
-                return declaringAsm;
+            IPlugin pluginInstance = del.Target as IPlugin;
+            Type ownerType = pluginInstance?.GetType();
+            Assembly ownerAssembly = ownerType?.Assembly;
 
-            var targetAsm = del.Target?.GetType().Assembly;
-            if (IsPluginCandidate(targetAsm))
-                return targetAsm;
-
-            try
+            // If a plugin is currently inside construction or OnLoad(), bind subscriptions
+            // (including lambdas, closures, and helper objects) to that exact plugin instance.
+            if (pluginInstance == null && ShimRuntime.CurrentPluginInstance != null)
             {
-                var trace = new StackTrace(skipFrames: 2, fNeedFileInfo: false);
-                var frames = trace.GetFrames();
-                if (frames != null)
+                pluginInstance = ShimRuntime.CurrentPluginInstance;
+                ownerType = ShimRuntime.CurrentPluginType ?? pluginInstance.GetType();
+                ownerAssembly = ownerType.Assembly;
+            }
+            else if (ownerType == null && ShimRuntime.CurrentPluginType != null)
+            {
+                ownerType = ShimRuntime.CurrentPluginType;
+                ownerAssembly = ownerType.Assembly;
+            }
+
+            if (ownerType == null)
+            {
+                var targetType = FindPluginTypeInHierarchy(del.Target?.GetType());
+                if (targetType != null)
                 {
-                    for (var i = 0; i < frames.Length; i++)
-                    {
-                        var asm = frames[i]?.GetMethod()?.DeclaringType?.Assembly;
-                        if (IsPluginCandidate(asm))
-                            return asm;
-                    }
+                    ownerType = targetType;
+                    ownerAssembly = targetType.Assembly;
                 }
             }
-            catch
+
+            if (ownerType == null)
             {
-                // Fall back to null owner (always enabled).
+                var declaringType = FindPluginTypeInHierarchy(del.Method?.DeclaringType);
+                if (declaringType != null)
+                {
+                    ownerType = declaringType;
+                    ownerAssembly = declaringType.Assembly;
+                }
+            }
+
+            if (ownerType == null)
+            {
+                var targetDecl = del.Method?.DeclaringType;
+                if (targetDecl != null && IsPluginCandidate(targetDecl.Assembly))
+                {
+                    ownerType = UnwrapClosureDeclaringType(targetDecl);
+                    ownerAssembly = ownerType.Assembly;
+                }
+            }
+
+            if (ownerAssembly == null)
+            {
+                try
+                {
+                    var trace = new StackTrace(skipFrames: 2, fNeedFileInfo: false);
+                    var frames = trace.GetFrames();
+                    if (frames != null)
+                    {
+                        for (var i = 0; i < frames.Length; i++)
+                        {
+                            var decl = frames[i]?.GetMethod()?.DeclaringType;
+                            if (decl == null || !IsPluginCandidate(decl.Assembly))
+                                continue;
+
+                            var pluginType = FindPluginTypeInHierarchy(decl);
+                            ownerType = pluginType ?? UnwrapClosureDeclaringType(decl);
+                            ownerAssembly = ownerType.Assembly;
+                            break;
+                        }
+                    }
+                }
+                catch
+                {
+                    // Fall back to null owner (always enabled).
+                }
+            }
+
+            if (ownerAssembly == null && ownerType == null && pluginInstance == null)
+                return null;
+
+            return new PluginSubscriberOwner(ownerAssembly, ownerType, pluginInstance);
+        }
+
+        private static Type FindPluginTypeInHierarchy(Type candidate)
+        {
+            for (var current = candidate; current != null; current = current.DeclaringType)
+            {
+                if (typeof(IPlugin).IsAssignableFrom(current) && !current.IsInterface)
+                    return current;
             }
 
             return null;
+        }
+
+        private static Type UnwrapClosureDeclaringType(Type type)
+        {
+            var current = type;
+            while (current?.DeclaringType != null && current.Name.StartsWith("<", StringComparison.Ordinal))
+                current = current.DeclaringType;
+            return current;
         }
 
         private static bool IsPluginCandidate(Assembly asm)

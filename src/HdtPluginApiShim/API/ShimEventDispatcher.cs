@@ -56,6 +56,30 @@ namespace Hearthstone_Deck_Tracker.API
         public static void RaisePlayerFatigue(int damage) => GameEvents.OnPlayerFatigue.Execute(damage);
         public static void RaiseOpponentFatigue(int damage) => GameEvents.OnOpponentFatigue.Execute(damage);
 
+        public static void RaiseDeckSelected(object deckObj)
+        {
+            if (deckObj == null || deckObj is Deck)
+                DeckManagerEvents.OnDeckSelected.Execute(deckObj as Deck);
+        }
+
+        public static void RaiseDeckCreated(object deckObj)
+        {
+            if (deckObj is Deck deck)
+                DeckManagerEvents.OnDeckCreated.Execute(deck);
+        }
+
+        public static void RaiseDeckUpdated(object deckObj)
+        {
+            if (deckObj is Deck deck)
+                DeckManagerEvents.OnDeckUpdated.Execute(deck);
+        }
+
+        public static void RaiseDeckDeleted(object deckObj)
+        {
+            if (deckObj is Deck deck)
+                DeckManagerEvents.OnDeckDeleted.Execute(new[] { deck });
+        }
+
         public static void RaiseCardEvent(string eventName, object cardObj)
         {
             if (!(cardObj is Card card))

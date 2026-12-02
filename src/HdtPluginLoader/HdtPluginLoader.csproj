@@ -21,6 +21,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+      <_Parameter1>HdtPluginLoader.Tests</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\HdtPluginBootstrap\HdtPluginBootstrap.csproj" />
     <ProjectReference Include="..\HdtPluginHost\HdtPluginHost.csproj" />
   </ItemGroup>

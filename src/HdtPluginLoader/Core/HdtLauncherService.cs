@@ -18,19 +18,31 @@ namespace HdtPluginLoader.Core
     {
         public LaunchStatus Status { get; set; }
         public int ProcessId { get; set; }
+        public int? ExitCode { get; set; }
         public bool LoaderConfirmed { get; set; }
+        public bool ManageSignaled { get; set; }
         public string Message { get; set; } = string.Empty;
     }
 
     public sealed class HdtLauncherService
     {
-        private readonly string _loaderDir;
+        private static readonly TimeSpan DefaultAttachTimeout = TimeSpan.FromSeconds(6);
+        private static readonly TimeSpan DefaultManageSignalTimeout = TimeSpan.FromSeconds(20);
 
-        public HdtLauncherService(string loaderDir = null)
+        private readonly string _loaderDir;
+        private readonly TimeSpan _attachTimeout;
+        private readonly TimeSpan _manageSignalTimeout;
+
+        public HdtLauncherService(
+            string loaderDir = null,
+            TimeSpan? attachTimeout = null,
+            TimeSpan? manageSignalTimeout = null)
         {
             _loaderDir = string.IsNullOrWhiteSpace(loaderDir)
                 ? AppDomain.CurrentDomain.BaseDirectory
                 : loaderDir;
+            _attachTimeout = attachTimeout ?? DefaultAttachTimeout;
+            _manageSignalTimeout = manageSignalTimeout ?? DefaultManageSignalTimeout;
         }
 
         public string LoaderDirectory => _loaderDir;
@@ -63,7 +75,30 @@ namespace HdtPluginLoader.Core
                 {
                     HdtLocator.FocusProcessWindow(hdt.ProcessId);
                     if (openManagerIfRunning)
-                        HdtLocator.SignalShowPluginManager(hdt.ProcessId);
+                    {
+                        var signaled = WaitAndSignalShowPluginManager(null, hdt.ProcessId, _manageSignalTimeout, out var warmExited, out _);
+                        if (!signaled)
+                        {
+                            return new LaunchResult
+                            {
+                                Status = LaunchStatus.Error,
+                                ProcessId = hdt.ProcessId,
+                                LoaderConfirmed = !warmExited,
+                                ManageSignaled = false,
+                                Message = warmExited
+                                    ? "HearthstoneDeckTracker.exe exited before Plugin Manager could be opened."
+                                    : "Plugin Manager in HDT did not become ready in time."
+                            };
+                        }
+
+                        return new LaunchResult
+                        {
+                            Status = LaunchStatus.AlreadyRunningWithLoader,
+                            ProcessId = hdt.ProcessId,
+                            LoaderConfirmed = true,
+                            ManageSignaled = true
+                        };
+                    }
 
                     return new LaunchResult
                     {
@@ -82,7 +117,7 @@ namespace HdtPluginLoader.Core
                     };
                 }
 
-                if (!TryStopHdtGracefully(out var stopError))
+                if (!TryStopHdtGracefully(HdtLocator.GetTargetProcessName(hdt.ExePath), out var stopError))
                 {
                     return new LaunchResult
                     {
@@ -117,20 +152,50 @@ namespace HdtPluginLoader.Core
                     }
 
                     var pid = proc.Id;
-                    var confirmed = WaitForLoaderAttach(proc, TimeSpan.FromSeconds(6));
+                    var confirmed = WaitForLoaderAttach(proc, _attachTimeout, out var exitedEarly, out var exitCode);
 
-                    if (openManagerIfRunning && confirmed)
+                    if (exitedEarly)
                     {
-                        // Give UI a moment if user explicitly asked for --manage on cold start.
-                        Thread.Sleep(500);
-                        HdtLocator.SignalShowPluginManager(pid);
+                        return new LaunchResult
+                        {
+                            Status = LaunchStatus.Error,
+                            ProcessId = pid,
+                            ExitCode = exitCode,
+                            LoaderConfirmed = false,
+                            Message = exitCode.HasValue
+                                ? "Target process exited before plugin loader attached (exit code " + exitCode.Value + ")."
+                                : "Target process exited before plugin loader attached."
+                        };
+                    }
+
+                    var manageSignaled = false;
+                    if (openManagerIfRunning)
+                    {
+                        manageSignaled = WaitAndSignalShowPluginManager(proc, pid, _manageSignalTimeout, out var exitedDuringManage, out var manageExitCode);
+                        if (!manageSignaled)
+                        {
+                            return new LaunchResult
+                            {
+                                Status = LaunchStatus.Error,
+                                ProcessId = pid,
+                                ExitCode = manageExitCode,
+                                LoaderConfirmed = confirmed,
+                                ManageSignaled = false,
+                                Message = exitedDuringManage
+                                    ? (manageExitCode.HasValue
+                                        ? "Target process exited before Plugin Manager became ready (exit code " + manageExitCode.Value + ")."
+                                        : "Target process exited before Plugin Manager became ready.")
+                                    : "Timed out waiting for Plugin Manager to become ready."
+                            };
+                        }
                     }
 
                     return new LaunchResult
                     {
                         Status = LaunchStatus.Launched,
                         ProcessId = pid,
-                        LoaderConfirmed = confirmed
+                        LoaderConfirmed = confirmed,
+                        ManageSignaled = manageSignaled
                     };
                 }
             }
@@ -144,12 +209,12 @@ namespace HdtPluginLoader.Core
             }
         }
 
-        private static bool TryStopHdtGracefully(out string error)
+        private static bool TryStopHdtGracefully(string processName, out string error)
         {
             error = string.Empty;
             try
             {
-                var procs = Process.GetProcessesByName("HearthstoneDeckTracker");
+                var procs = Process.GetProcessesByName(string.IsNullOrWhiteSpace(processName) ? "HearthstoneDeckTracker" : processName);
                 try
                 {
                     foreach (var p in procs)
@@ -225,28 +290,89 @@ namespace HdtPluginLoader.Core
             }
         }
 
-        private static bool WaitForLoaderAttach(Process proc, TimeSpan timeout)
+        private static bool WaitForLoaderAttach(LaunchedProcess proc, TimeSpan timeout, out bool exitedEarly, out int? exitCode)
         {
+            exitedEarly = false;
+            exitCode = null;
             var deadline = DateTime.UtcNow + timeout;
-            while (DateTime.UtcNow < deadline)
-            {
-                try
-                {
-                    if (proc.HasExited)
-                        return false;
-                }
-                catch
-                {
-                    return false;
-                }
 
+            while (true)
+            {
                 if (HdtLocator.IsLoaderAttached(proc.Id))
                     return true;
 
-                Thread.Sleep(100);
+                if (proc.TryGetExitCode(out exitCode))
+                {
+                    exitedEarly = true;
+                    return false;
+                }
+
+                if (DateTime.UtcNow >= deadline)
+                    break;
+
+                Thread.Sleep(50);
             }
 
+            if (HdtLocator.IsLoaderAttached(proc.Id))
+                return true;
+
+            if (proc.TryGetExitCode(out exitCode))
+                exitedEarly = true;
+
             return false;
+        }
+
+        private static bool WaitAndSignalShowPluginManager(LaunchedProcess proc, int pid, TimeSpan timeout, out bool exitedEarly, out int? exitCode)
+        {
+            exitedEarly = false;
+            exitCode = null;
+            var deadline = DateTime.UtcNow + timeout;
+
+            while (true)
+            {
+                if (HdtLocator.SignalShowPluginManager(pid))
+                    return true;
+
+                if (proc != null)
+                {
+                    if (proc.TryGetExitCode(out exitCode))
+                    {
+                        exitedEarly = true;
+                        return false;
+                    }
+                }
+                else if (!IsProcessAlive(pid))
+                {
+                    exitedEarly = true;
+                    return false;
+                }
+
+                if (DateTime.UtcNow >= deadline)
+                    break;
+
+                Thread.Sleep(50);
+            }
+
+            if (HdtLocator.SignalShowPluginManager(pid))
+                return true;
+
+            if (proc != null && proc.TryGetExitCode(out exitCode))
+                exitedEarly = true;
+
+            return false;
+        }
+
+        private static bool IsProcessAlive(int pid)
+        {
+            try
+            {
+                using (var p = Process.GetProcessById(pid))
+                    return !p.HasExited;
+            }
+            catch
+            {
+                return false;
+            }
         }
     }
 }

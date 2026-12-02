@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
-using System.Text;
 using System.Xml.Linq;
 using HdtPluginHost.Diagnostics;
 
@@ -13,10 +13,13 @@ namespace HdtPluginHost.Config
     public sealed class PluginLoaderConfigData
     {
         [DataMember]
-        public int SchemaVersion { get; set; } = 1;
+        public int SchemaVersion { get; set; } = 2;
 
         [DataMember]
         public bool ImportedLegacyPluginsXml { get; set; }
+
+        [DataMember]
+        public bool ImportedLegacyPluginSettingsV2 { get; set; }
 
         [DataMember]
         public bool AutoEnableNewPlugins { get; set; } = true;
@@ -35,7 +38,13 @@ namespace HdtPluginHost.Config
         public string FileName { get; set; } = string.Empty;
 
         [DataMember]
+        public string Name { get; set; } = string.Empty;
+
+        [DataMember]
         public bool Enabled { get; set; } = true;
+
+        [DataMember]
+        public bool UserModified { get; set; }
     }
 
     public sealed class PluginConfigStore
@@ -81,19 +90,31 @@ namespace HdtPluginHost.Config
             }
         }
 
-        public bool ResolveEnabledState(string pluginId, string fileName)
+        public bool ResolveEnabledState(string pluginId, string fileName, string pluginName = null)
         {
             lock (_sync)
             {
-                var entry = FindEntryLocked(pluginId, fileName);
+                var entry = FindEntryLocked(pluginId, fileName, pluginName);
                 if (entry != null)
                 {
+                    var dirty = false;
                     if (!string.Equals(entry.Id, pluginId, StringComparison.OrdinalIgnoreCase))
                     {
                         entry.Id = pluginId;
-                        entry.FileName = fileName ?? string.Empty;
-                        SaveLocked();
+                        dirty = true;
                     }
+                    if (!string.IsNullOrEmpty(fileName) && !string.Equals(entry.FileName, fileName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        entry.FileName = fileName;
+                        dirty = true;
+                    }
+                    if (!string.IsNullOrEmpty(pluginName) && !string.Equals(entry.Name, pluginName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        entry.Name = pluginName;
+                        dirty = true;
+                    }
+                    if (dirty)
+                        SaveLocked();
                     return entry.Enabled;
                 }
 
@@ -102,43 +123,51 @@ namespace HdtPluginHost.Config
                 {
                     Id = pluginId,
                     FileName = fileName ?? string.Empty,
-                    Enabled = enabled
+                    Name = pluginName ?? string.Empty,
+                    Enabled = enabled,
+                    UserModified = false
                 });
                 SaveLocked();
                 return enabled;
             }
         }
 
-        public void SetEnabledState(string pluginId, string fileName, bool enabled)
+        public void SetEnabledState(string pluginId, string fileName, bool enabled, string pluginName = null)
         {
             lock (_sync)
             {
-                var entry = FindEntryLocked(pluginId, fileName);
+                var entry = FindEntryLocked(pluginId, fileName, pluginName);
                 if (entry == null)
                 {
                     _data.Plugins.Add(new PluginStateEntry
                     {
                         Id = pluginId,
                         FileName = fileName ?? string.Empty,
-                        Enabled = enabled
+                        Name = pluginName ?? string.Empty,
+                        Enabled = enabled,
+                        UserModified = true
                     });
                 }
                 else
                 {
                     entry.Id = pluginId;
                     entry.FileName = fileName ?? string.Empty;
+                    if (!string.IsNullOrEmpty(pluginName))
+                        entry.Name = pluginName;
                     entry.Enabled = enabled;
+                    entry.UserModified = true;
                 }
 
                 SaveLocked();
             }
         }
 
-        private PluginStateEntry FindEntryLocked(string pluginId, string fileName)
+        private PluginStateEntry FindEntryLocked(string pluginId, string fileName, string pluginName)
         {
             if (_data.Plugins == null)
                 _data.Plugins = new List<PluginStateEntry>();
 
+            // 1. Exact PluginId match
             for (var i = 0; i < _data.Plugins.Count; i++)
             {
                 var p = _data.Plugins[i];
@@ -146,15 +175,37 @@ namespace HdtPluginHost.Config
                     return p;
             }
 
+            // 2. Imported legacy placeholder (empty Id) matching FileName + Name (for multi-plugin DLLs)
+            if (!string.IsNullOrEmpty(fileName) && !string.IsNullOrEmpty(pluginName))
+            {
+                for (var i = 0; i < _data.Plugins.Count; i++)
+                {
+                    var p = _data.Plugins[i];
+                    if (string.IsNullOrEmpty(p.Id)
+                        && string.Equals(p.FileName, fileName, StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(p.Name, pluginName, StringComparison.OrdinalIgnoreCase))
+                        return p;
+                }
+            }
+
+            // 3. Imported legacy placeholder (empty Id) matching FileName (when Name was absent or single-plugin DLL)
             if (!string.IsNullOrEmpty(fileName))
             {
                 for (var i = 0; i < _data.Plugins.Count; i++)
                 {
                     var p = _data.Plugins[i];
                     if (string.IsNullOrEmpty(p.Id)
-                        && string.Equals(p.FileName, fileName, StringComparison.OrdinalIgnoreCase))
+                        && string.Equals(p.FileName, fileName, StringComparison.OrdinalIgnoreCase)
+                        && (string.IsNullOrEmpty(p.Name) || string.IsNullOrEmpty(pluginName)))
                         return p;
                 }
+
+                // Fallback when legacy Name changed slightly between versions for a single-plugin DLL
+                var singleByFile = _data.Plugins
+                    .Where(p => string.IsNullOrEmpty(p.Id) && string.Equals(p.FileName, fileName, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                if (singleByFile.Count == 1)
+                    return singleByFile[0];
             }
 
             return null;
@@ -163,7 +214,8 @@ namespace HdtPluginHost.Config
         private PluginLoaderConfigData LoadOrCreate()
         {
             PluginLoaderConfigData loaded = null;
-            if (File.Exists(_configPath))
+            var fileExisted = File.Exists(_configPath);
+            if (fileExisted)
             {
                 try
                 {
@@ -180,15 +232,19 @@ namespace HdtPluginHost.Config
             }
 
             if (loaded == null)
-                loaded = new PluginLoaderConfigData();
+                loaded = new PluginLoaderConfigData { SchemaVersion = 2 };
 
             if (loaded.Plugins == null)
                 loaded.Plugins = new List<PluginStateEntry>();
 
-            if (!loaded.ImportedLegacyPluginsXml)
+            var needsV2Migration = !loaded.ImportedLegacyPluginSettingsV2 || loaded.SchemaVersion < 2;
+            if (needsV2Migration)
             {
-                TryImportLegacyPluginsXml(loaded);
+                var upgradingFromV1 = fileExisted && loaded.ImportedLegacyPluginsXml && loaded.SchemaVersion < 2;
+                TryImportLegacyPluginsXml(loaded, upgradingFromV1);
+                loaded.SchemaVersion = 2;
                 loaded.ImportedLegacyPluginsXml = true;
+                loaded.ImportedLegacyPluginSettingsV2 = true;
                 _data = loaded;
                 SaveLocked();
             }
@@ -196,7 +252,7 @@ namespace HdtPluginHost.Config
             return loaded;
         }
 
-        private void TryImportLegacyPluginsXml(PluginLoaderConfigData target)
+        private void TryImportLegacyPluginsXml(PluginLoaderConfigData target, bool upgradingFromV1)
         {
             if (string.IsNullOrWhiteSpace(_legacyPluginsXmlPath) || !File.Exists(_legacyPluginsXmlPath))
                 return;
@@ -204,45 +260,107 @@ namespace HdtPluginHost.Config
             try
             {
                 var doc = XDocument.Load(_legacyPluginsXmlPath);
-                var pluginElements = doc.Descendants("Plugin");
+                // HDT's XmlSerializer writes <ArrayOfPluginSettings><PluginSettings>...</PluginSettings></ArrayOfPluginSettings>;
+                // also support legacy/custom <Plugin> element names for backwards compatibility.
+                var pluginElements = doc.Descendants()
+                    .Where(e => string.Equals(e.Name.LocalName, "PluginSettings", StringComparison.Ordinal)
+                             || string.Equals(e.Name.LocalName, "Plugin", StringComparison.Ordinal))
+                    .Where(e => e.Element("FileName") != null || e.Element("IsEnabled") != null)
+                    .ToList();
+
                 var imported = 0;
+                var updated = 0;
                 foreach (var el in pluginElements)
                 {
-                    var fileName = Path.GetFileName((string)el.Element("FileName") ?? string.Empty);
-                    var isEnabledRaw = (string)el.Element("IsEnabled");
+                    var rawFileName = ((string)el.Element("FileName") ?? string.Empty).Trim();
+                    var fileName = ExtractFileName(rawFileName);
+                    var legacyName = ((string)el.Element("Name") ?? string.Empty).Trim();
+                    var isEnabledRaw = ((string)el.Element("IsEnabled") ?? string.Empty).Trim();
                     if (string.IsNullOrWhiteSpace(fileName))
                         continue;
 
                     var isEnabled = !string.Equals(isEnabledRaw, "false", StringComparison.OrdinalIgnoreCase);
-                    var exists = false;
-                    for (var i = 0; i < target.Plugins.Count; i++)
-                    {
-                        if (string.Equals(target.Plugins[i].FileName, fileName, StringComparison.OrdinalIgnoreCase))
-                        {
-                            exists = true;
-                            break;
-                        }
-                    }
 
-                    if (!exists)
+                    var matches = FindMatchingEntriesForLegacyImport(target.Plugins, fileName, legacyName);
+                    if (matches.Count == 0)
                     {
                         target.Plugins.Add(new PluginStateEntry
                         {
                             Id = string.Empty,
                             FileName = fileName,
-                            Enabled = isEnabled
+                            Name = legacyName,
+                            Enabled = isEnabled,
+                            UserModified = false
                         });
                         imported++;
+                        continue;
+                    }
+
+                    // When upgrading from schema v1 (where ArrayOfPluginSettings/PluginSettings was skipped),
+                    // reconcile previously auto-enabled entries with legacy IsEnabled=false while strictly
+                    // preserving any manual user toggles (UserModified=true or already disabled in v1).
+                    if (upgradingFromV1 && !isEnabled)
+                    {
+                        foreach (var existing in matches)
+                        {
+                            if (!existing.UserModified && existing.Enabled)
+                            {
+                                existing.Enabled = false;
+                                if (string.IsNullOrEmpty(existing.Name) && !string.IsNullOrEmpty(legacyName))
+                                    existing.Name = legacyName;
+                                updated++;
+                            }
+                        }
                     }
                 }
 
-                if (imported > 0)
-                    HostLogger.Info("Imported " + imported + " plugin state entries from legacy plugins.xml.");
+                if (imported > 0 || updated > 0)
+                    HostLogger.Info("Imported legacy plugins.xml states (added=" + imported + ", reconciled=" + updated + ").");
             }
             catch (Exception ex)
             {
                 HostLogger.Error("Failed to import legacy plugins.xml (ignored).", ex);
             }
+        }
+
+        private static List<PluginStateEntry> FindMatchingEntriesForLegacyImport(
+            List<PluginStateEntry> entries,
+            string fileName,
+            string legacyName)
+        {
+            if (!string.IsNullOrEmpty(legacyName))
+            {
+                var exactNameMatches = entries
+                    .Where(p => string.Equals(p.FileName, fileName, StringComparison.OrdinalIgnoreCase)
+                             && string.Equals(p.Name, legacyName, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                if (exactNameMatches.Count > 0)
+                    return exactNameMatches;
+
+                // In schema v1, Name was not stored on entries; match by Id suffix or FileName if unambiguous.
+                var idMatches = entries
+                    .Where(p => string.Equals(p.FileName, fileName, StringComparison.OrdinalIgnoreCase)
+                             && string.IsNullOrEmpty(p.Name)
+                             && !string.IsNullOrEmpty(p.Id)
+                             && p.Id.IndexOf(legacyName.Replace(" ", string.Empty), StringComparison.OrdinalIgnoreCase) >= 0)
+                    .ToList();
+                if (idMatches.Count > 0)
+                    return idMatches;
+            }
+
+            return entries
+                .Where(p => string.Equals(p.FileName, fileName, StringComparison.OrdinalIgnoreCase)
+                         && (string.IsNullOrEmpty(legacyName) || string.IsNullOrEmpty(p.Name)))
+                .ToList();
+        }
+
+        private static string ExtractFileName(string rawPath)
+        {
+            if (string.IsNullOrWhiteSpace(rawPath))
+                return string.Empty;
+
+            var normalized = rawPath.Replace('/', '\\');
+            return Path.GetFileName(normalized);
         }
 
         private void SaveLocked()

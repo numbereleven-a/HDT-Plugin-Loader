@@ -6,6 +6,7 @@ using HdtPluginHost.Events;
 using Hearthstone_Deck_Tracker.API;
 using Hearthstone_Deck_Tracker.Enums;
 using Hearthstone_Deck_Tracker.Enums.Hearthstone;
+using Hearthstone_Deck_Tracker.Hearthstone;
 using Hearthstone_Deck_Tracker.Hearthstone.Entities;
 using Xunit;
 
@@ -44,15 +45,22 @@ namespace HdtPluginLoader.Tests
             GameEvents.OnGameTied.Clear();
             GameEvents.OnEntityWillTakeDamage.Clear();
             GameEvents.OnModeChanged.Clear();
+            DeckManagerEvents.OnDeckSelected.Clear();
+            DeckManagerEvents.OnDeckCreated.Clear();
+            DeckManagerEvents.OnDeckUpdated.Clear();
+            DeckManagerEvents.OnDeckDeleted.Clear();
         }
 
         [Fact]
-        public void EventBridge_PatchesAndDispatchesCoreHdtEvents()
+        public void EventBridge_PatchesAndDispatchesCoreAndDeckEventsWithGameStartDedup()
         {
             var fakeAsm = BuildFakeHdtAssembly(
                 out var gehType,
                 out var tcaType,
-                out var gameV2Type);
+                out var gameV2Type,
+                out var deckListType,
+                out var deckManagerType,
+                out var mainWindowType);
 
             var status = _bridge.Install(fakeAsm);
             Assert.Contains("OnGameStart", status.ActiveHookNames);
@@ -64,6 +72,10 @@ namespace HdtPluginLoader.Tests
             Assert.Contains("OnGameTied", status.ActiveHookNames);
             Assert.Contains("OnEntityWillTakeDamage", status.ActiveHookNames);
             Assert.Contains("OnModeChanged", status.ActiveHookNames);
+            Assert.Contains("OnDeckSelected", status.ActiveHookNames);
+            Assert.Contains("OnDeckCreated", status.ActiveHookNames);
+            Assert.Contains("OnDeckUpdated", status.ActiveHookNames);
+            Assert.Contains("OnDeckDeleted", status.ActiveHookNames);
 
             var gameStartCount = 0;
             var gameEndCount = 0;
@@ -74,6 +86,10 @@ namespace HdtPluginLoader.Tests
             ActivePlayer? lastTurn = null;
             PredamageInfo lastPredamage = null;
             var modeChanges = new List<Mode>();
+            var selectedDecks = new List<Deck>();
+            var createdDecks = new List<Deck>();
+            var updatedDecks = new List<Deck>();
+            var deletedDecks = new List<Deck>();
 
             GameEvents.OnGameStart.Add(() => gameStartCount++);
             GameEvents.OnGameEnd.Add(() => gameEndCount++);
@@ -84,6 +100,10 @@ namespace HdtPluginLoader.Tests
             GameEvents.OnGameTied.Add(() => tiedCount++);
             GameEvents.OnEntityWillTakeDamage.Add(info => lastPredamage = info);
             GameEvents.OnModeChanged.Add(m => modeChanges.Add(m));
+            DeckManagerEvents.OnDeckSelected.Add(d => selectedDecks.Add(d));
+            DeckManagerEvents.OnDeckCreated.Add(d => createdDecks.Add(d));
+            DeckManagerEvents.OnDeckUpdated.Add(d => updatedDecks.Add(d));
+            DeckManagerEvents.OnDeckDeleted.Add(list => deletedDecks.AddRange(list));
 
             var game = Activator.CreateInstance(gameV2Type);
             var geh = Activator.CreateInstance(gehType, game);
@@ -93,10 +113,19 @@ namespace HdtPluginLoader.Tests
             var entitiesProp = gameV2Type.GetProperty("Entities");
             var modeProp = gameV2Type.GetProperty("CurrentMode");
 
-            // HandleGameStart & HandleInMenu
-            gehType.GetMethod("HandleGameStart").Invoke(geh, new object[] { DateTime.UtcNow });
-            gehType.GetMethod("HandleInMenu").Invoke(geh, null);
+            // HandleGameStart dedup within 5 seconds: second immediate call must NOT emit a duplicate OnGameStart.
+            var handleGameStart = gehType.GetMethod("HandleGameStart");
+            handleGameStart.Invoke(geh, new object[] { DateTime.UtcNow });
+            handleGameStart.Invoke(geh, new object[] { DateTime.UtcNow });
             Assert.Equal(1, gameStartCount);
+
+            // Once >5s elapsed (simulated via _lastGameStart), a new accepted start emits OnGameStart again.
+            gehType.GetField("_lastGameStart", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(geh, DateTime.Now.AddSeconds(-10));
+            handleGameStart.Invoke(geh, new object[] { DateTime.UtcNow });
+            Assert.Equal(2, gameStartCount);
+
+            gehType.GetMethod("HandleInMenu").Invoke(geh, null);
             Assert.Equal(1, inMenuCount);
 
             // HandleWin/Loss/Tied/GameEnd should skip when CurrentGameStats == null
@@ -142,9 +171,45 @@ namespace HdtPluginLoader.Tests
             modeProp.SetValue(game, Mode.BACON);
             modeProp.SetValue(game, Mode.HUB);
             Assert.Equal(new[] { Mode.BACON, Mode.HUB }, modeChanges);
+
+            // DeckManagerEvents: ActiveDeckChanged (including null deselect), SaveDeck create/update, DeleteDeck
+            var deck1 = new Deck();
+            var deck2 = new Deck();
+            var deckListInst = deckListType.GetProperty("Instance").GetValue(null, null);
+            var raiseActiveDeck = deckListType.GetMethod("RaiseActiveDeckChanged");
+            raiseActiveDeck.Invoke(deckListInst, new object[] { deck1 });
+            raiseActiveDeck.Invoke(deckListInst, new object[] { null });
+            Assert.Equal(2, selectedDecks.Count);
+            Assert.Same(deck1, selectedDecks[0]);
+            Assert.Null(selectedDecks[1]);
+
+            var saveCreate = deckManagerType.GetMethod("SaveDeck", new[] { typeof(Deck) });
+            var saveUpdate = deckManagerType.GetMethod("SaveDeck", new[] { typeof(Deck), typeof(Deck), typeof(bool) });
+            saveCreate.Invoke(null, new object[] { deck1 });
+            saveUpdate.Invoke(null, new object[] { deck1, deck2, false });
+            Assert.Single(createdDecks);
+            Assert.Same(deck1, createdDecks[0]);
+            Assert.Single(updatedDecks);
+            Assert.Same(deck2, updatedDecks[0]);
+
+            var mainWindow = Activator.CreateInstance(mainWindowType);
+            mainWindowType.GetMethod("DeleteDeck").Invoke(mainWindow, new object[] { deck2, true });
+            Assert.Single(deletedDecks);
+            Assert.Same(deck2, deletedDecks[0]);
+
+            // Uninstalling must unsubscribe ActiveDeckChanged cleanly.
+            _bridge.Uninstall();
+            raiseActiveDeck.Invoke(deckListInst, new object[] { deck2 });
+            Assert.Equal(2, selectedDecks.Count);
         }
 
-        private static Assembly BuildFakeHdtAssembly(out Type gehType, out Type tcaType, out Type gameV2Type)
+        private static Assembly BuildFakeHdtAssembly(
+            out Type gehType,
+            out Type tcaType,
+            out Type gameV2Type,
+            out Type deckListType,
+            out Type deckManagerType,
+            out Type mainWindowType)
         {
             var asmBuilder = AssemblyBuilder.DefineDynamicAssembly(
                 new AssemblyName("FakeHdtForEventBridge_" + Guid.NewGuid().ToString("N")),
@@ -171,9 +236,11 @@ namespace HdtPluginLoader.Tests
             DefineAutoProperty(gv2, "CurrentMode", typeof(Mode), modeField);
             gameV2Type = gv2.CreateType();
 
-            // 2. Hearthstone_Deck_Tracker.GameEventHandler
+            // 2. Hearthstone_Deck_Tracker.GameEventHandler (including real 5-second _lastGameStart dedup guard!)
             var geh = mod.DefineType("Hearthstone_Deck_Tracker.GameEventHandler", TypeAttributes.Public | TypeAttributes.Class);
             var gameField = geh.DefineField("_game", gameV2Type, FieldAttributes.Private);
+            var lastGameStartField = geh.DefineField("_lastGameStart", typeof(DateTime), FieldAttributes.Private);
+
             var gehCtor = geh.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, new[] { gameV2Type });
             var gehIl = gehCtor.GetILGenerator();
             gehIl.Emit(OpCodes.Ldarg_0);
@@ -183,7 +250,35 @@ namespace HdtPluginLoader.Tests
             gehIl.Emit(OpCodes.Stfld, gameField);
             gehIl.Emit(OpCodes.Ret);
 
-            DefineNoOpMethod(geh, "HandleGameStart", MethodAttributes.Public, new[] { typeof(DateTime) });
+            // HandleGameStart(DateTime): if (DateTime.Now - _lastGameStart < TimeSpan.FromSeconds(5)) return; _lastGameStart = DateTime.Now;
+            var hgs = geh.DefineMethod("HandleGameStart", MethodAttributes.Public | MethodAttributes.HideBySig, typeof(void), new[] { typeof(DateTime) });
+            var hgsIl = hgs.GetILGenerator();
+            var nowLocal = hgsIl.DeclareLocal(typeof(DateTime));
+            var diffLocal = hgsIl.DeclareLocal(typeof(TimeSpan));
+            var fiveSecLocal = hgsIl.DeclareLocal(typeof(TimeSpan));
+            var acceptLabel = hgsIl.DefineLabel();
+
+            hgsIl.Emit(OpCodes.Call, typeof(DateTime).GetProperty("Now").GetGetMethod());
+            hgsIl.Emit(OpCodes.Stloc, nowLocal);
+            hgsIl.Emit(OpCodes.Ldloc, nowLocal);
+            hgsIl.Emit(OpCodes.Ldarg_0);
+            hgsIl.Emit(OpCodes.Ldfld, lastGameStartField);
+            hgsIl.Emit(OpCodes.Call, typeof(DateTime).GetMethod("op_Subtraction", new[] { typeof(DateTime), typeof(DateTime) }));
+            hgsIl.Emit(OpCodes.Stloc, diffLocal);
+            hgsIl.Emit(OpCodes.Ldc_R8, 5.0);
+            hgsIl.Emit(OpCodes.Call, typeof(TimeSpan).GetMethod("FromSeconds"));
+            hgsIl.Emit(OpCodes.Stloc, fiveSecLocal);
+            hgsIl.Emit(OpCodes.Ldloc, diffLocal);
+            hgsIl.Emit(OpCodes.Ldloc, fiveSecLocal);
+            hgsIl.Emit(OpCodes.Call, typeof(TimeSpan).GetMethod("op_LessThan"));
+            hgsIl.Emit(OpCodes.Brfalse_S, acceptLabel);
+            hgsIl.Emit(OpCodes.Ret);
+            hgsIl.MarkLabel(acceptLabel);
+            hgsIl.Emit(OpCodes.Ldarg_0);
+            hgsIl.Emit(OpCodes.Ldloc, nowLocal);
+            hgsIl.Emit(OpCodes.Stfld, lastGameStartField);
+            hgsIl.Emit(OpCodes.Ret);
+
             DefineNoOpMethod(geh, "HandleGameEnd", MethodAttributes.Public, new[] { typeof(bool) });
             DefineNoOpMethod(geh, "HandleInMenu", MethodAttributes.Public, Type.EmptyTypes);
             DefineNoOpMethod(geh, "HandleTurnStart", MethodAttributes.Private, new[] { typeof(Tuple<ActivePlayer, int>) });
@@ -203,6 +298,87 @@ namespace HdtPluginLoader.Tests
             faIl.Emit(OpCodes.Ldnull);
             faIl.Emit(OpCodes.Ret);
             tcaType = tca.CreateType();
+
+            // 4. Hearthstone_Deck_Tracker.DeckList with Instance + ActiveDeckChanged
+            var dl = mod.DefineType("Hearthstone_Deck_Tracker.DeckList", TypeAttributes.Public | TypeAttributes.Class);
+            var dlInstField = dl.DefineField("_instance", dl, FieldAttributes.Private | FieldAttributes.Static);
+            var evField = dl.DefineField("ActiveDeckChanged", typeof(Action<Deck>), FieldAttributes.Private);
+
+            var dlCtor = dl.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, Type.EmptyTypes);
+            var dlCtorIl = dlCtor.GetILGenerator();
+            dlCtorIl.Emit(OpCodes.Ldarg_0);
+            dlCtorIl.Emit(OpCodes.Call, typeof(object).GetConstructor(Type.EmptyTypes));
+            dlCtorIl.Emit(OpCodes.Ret);
+
+            var dlCCtor = dl.DefineTypeInitializer();
+            var dlCCtorIl = dlCCtor.GetILGenerator();
+            dlCCtorIl.Emit(OpCodes.Newobj, dlCtor);
+            dlCCtorIl.Emit(OpCodes.Stsfld, dlInstField);
+            dlCCtorIl.Emit(OpCodes.Ret);
+
+            var instProp = dl.DefineProperty("Instance", PropertyAttributes.None, dl, null);
+            var instGetter = dl.DefineMethod("get_Instance", MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.SpecialName, dl, Type.EmptyTypes);
+            instGetter.GetILGenerator().Emit(OpCodes.Ldsfld, dlInstField);
+            instGetter.GetILGenerator().Emit(OpCodes.Ret);
+            instProp.SetGetMethod(instGetter);
+
+            var evBuilder = dl.DefineEvent("ActiveDeckChanged", EventAttributes.None, typeof(Action<Deck>));
+            var addMethod = dl.DefineMethod("add_ActiveDeckChanged", MethodAttributes.Public | MethodAttributes.SpecialName | MethodAttributes.HideBySig, typeof(void), new[] { typeof(Action<Deck>) });
+            var addIl = addMethod.GetILGenerator();
+            addIl.Emit(OpCodes.Ldarg_0);
+            addIl.Emit(OpCodes.Ldarg_0);
+            addIl.Emit(OpCodes.Ldfld, evField);
+            addIl.Emit(OpCodes.Ldarg_1);
+            addIl.Emit(OpCodes.Call, typeof(Delegate).GetMethod("Combine", new[] { typeof(Delegate), typeof(Delegate) }));
+            addIl.Emit(OpCodes.Castclass, typeof(Action<Deck>));
+            addIl.Emit(OpCodes.Stfld, evField);
+            addIl.Emit(OpCodes.Ret);
+
+            var removeMethod = dl.DefineMethod("remove_ActiveDeckChanged", MethodAttributes.Public | MethodAttributes.SpecialName | MethodAttributes.HideBySig, typeof(void), new[] { typeof(Action<Deck>) });
+            var remIl = removeMethod.GetILGenerator();
+            remIl.Emit(OpCodes.Ldarg_0);
+            remIl.Emit(OpCodes.Ldarg_0);
+            remIl.Emit(OpCodes.Ldfld, evField);
+            remIl.Emit(OpCodes.Ldarg_1);
+            remIl.Emit(OpCodes.Call, typeof(Delegate).GetMethod("Remove", new[] { typeof(Delegate), typeof(Delegate) }));
+            remIl.Emit(OpCodes.Castclass, typeof(Action<Deck>));
+            remIl.Emit(OpCodes.Stfld, evField);
+            remIl.Emit(OpCodes.Ret);
+
+            evBuilder.SetAddOnMethod(addMethod);
+            evBuilder.SetRemoveOnMethod(removeMethod);
+
+            var raiseMethod = dl.DefineMethod("RaiseActiveDeckChanged", MethodAttributes.Public, typeof(void), new[] { typeof(Deck) });
+            var rIl = raiseMethod.GetILGenerator();
+            var skipLabel = rIl.DefineLabel();
+            rIl.Emit(OpCodes.Ldarg_0);
+            rIl.Emit(OpCodes.Ldfld, evField);
+            rIl.Emit(OpCodes.Brfalse_S, skipLabel);
+            rIl.Emit(OpCodes.Ldarg_0);
+            rIl.Emit(OpCodes.Ldfld, evField);
+            rIl.Emit(OpCodes.Ldarg_1);
+            rIl.Emit(OpCodes.Callvirt, typeof(Action<Deck>).GetMethod("Invoke"));
+            rIl.MarkLabel(skipLabel);
+            rIl.Emit(OpCodes.Ret);
+            deckListType = dl.CreateType();
+
+            // 5. Hearthstone_Deck_Tracker.DeckManager with SaveDeck(Deck) & SaveDeck(Deck, Deck, bool)
+            var dm = mod.DefineType("Hearthstone_Deck_Tracker.DeckManager", TypeAttributes.Public | TypeAttributes.Class);
+            var save1 = dm.DefineMethod("SaveDeck", MethodAttributes.Public | MethodAttributes.Static, typeof(void), new[] { typeof(Deck) });
+            save1.GetILGenerator().Emit(OpCodes.Nop);
+            save1.GetILGenerator().Emit(OpCodes.Ret);
+
+            var save3 = dm.DefineMethod("SaveDeck", MethodAttributes.Public | MethodAttributes.Static, typeof(void), new[] { typeof(Deck), typeof(Deck), typeof(bool) });
+            var s3Il = save3.GetILGenerator();
+            s3Il.Emit(OpCodes.Ldarg_1);
+            s3Il.Emit(OpCodes.Call, save1);
+            s3Il.Emit(OpCodes.Ret);
+            deckManagerType = dm.CreateType();
+
+            // 6. Hearthstone_Deck_Tracker.Windows.MainWindow with DeleteDeck(Deck, bool)
+            var mw = mod.DefineType("Hearthstone_Deck_Tracker.Windows.MainWindow", TypeAttributes.Public | TypeAttributes.Class);
+            DefineNoOpMethod(mw, "DeleteDeck", MethodAttributes.Public, new[] { typeof(Deck), typeof(bool) });
+            mainWindowType = mw.CreateType();
 
             return asmBuilder;
         }
