@@ -19,6 +19,8 @@ It is intended for the Windows x64 version of HDT.
 - Optional desktop shortcut, Windows startup integration, automatic restart when HDT is already open without plugins, and GitHub update check
 - English and Russian interface
 
+![Restored PLUGINS menu in Hearthstone Deck Tracker](docs/plugins-menu.png)
+
 ## Tested Plugins
 
 Confirmed working on HDT 1.61.3+ with unmodified plugin `.dll` files:
