@@ -1,8 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Reflection;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
+using HarmonyLib;
 using HdtPluginHost.Diagnostics;
 using HdtPluginHost.Events;
 using HdtPluginHost.Runtime;
@@ -12,19 +16,40 @@ namespace HdtPluginHost
 {
     public static class HostEntry
     {
+        private const string UpdateSuppressorHarmonyId = "HdtPluginLoader.UpdateSuppressor";
         private const BindingFlags AnyStatic = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
         private static int _started;
+        private static int _updateHandoffTriggered;
+        private static string _loaderDir;
+        private static string _hdtExePath;
+        private static Harmony _updateSuppressorHarmony;
         private static PluginHostManager _manager;
         private static HdtMenuInjector _menuInjector;
 
         public static void Start(string loaderDir)
         {
+            Start(loaderDir, skipHdtUpdate: false);
+        }
+
+        public static void Start(string loaderDir, bool skipHdtUpdate)
+        {
             if (Interlocked.CompareExchange(ref _started, 1, 0) != 0)
                 return;
 
+            _loaderDir = loaderDir;
+            _hdtExePath = TryGetCurrentProcessExePath();
+            AppDomain.CurrentDomain.ProcessExit += (_, __) => TryLaunchUpdateWatcherIfUpdating();
+
             try
             {
-                HostLogger.Info("HdtPluginHost starting (pid=" + Process.GetCurrentProcess().Id + ", loaderDir=" + loaderDir + ").");
+                HostLogger.Info(
+                    "HdtPluginHost starting (pid=" + Process.GetCurrentProcess().Id +
+                    ", loaderDir=" + loaderDir +
+                    (skipHdtUpdate ? ", skipHdtUpdate=true" : string.Empty) + ").");
+
+                if (skipHdtUpdate)
+                    TryInstallUpdateSuppressorEarly();
+
                 WaitForHdtReadyAndInitialize(loaderDir);
             }
             catch (Exception ex)
@@ -95,10 +120,224 @@ namespace HdtPluginHost
             {
                 _menuInjector?.Detach();
                 _manager?.Shutdown();
+                _updateSuppressorHarmony?.UnpatchAll(UpdateSuppressorHarmonyId);
+                _updateSuppressorHarmony = null;
             }
             catch (Exception ex)
             {
                 HostLogger.Error("ShutdownHost failed.", ex);
+            }
+
+            TryLaunchUpdateWatcherIfUpdating();
+        }
+
+        private static void TryInstallUpdateSuppressorEarly()
+        {
+            try
+            {
+                Assembly hdtAssembly = null;
+                var deadline = DateTime.UtcNow.AddSeconds(3);
+                while (hdtAssembly == null && DateTime.UtcNow < deadline)
+                {
+                    hdtAssembly = FindHdtAssembly();
+                    if (hdtAssembly == null)
+                        Thread.Sleep(10);
+                }
+
+                if (hdtAssembly == null)
+                {
+                    HostLogger.Warn("Could not locate HearthstoneDeckTracker assembly to suppress updates.");
+                    return;
+                }
+
+                var patched = InstallUpdateSuppressor(hdtAssembly, out var harmony);
+                _updateSuppressorHarmony = harmony;
+                HostLogger.Info("Suppressed HDT automatic updates for this session (" + patched + "/4 Updater hooks active).");
+            }
+            catch (Exception ex)
+            {
+                HostLogger.Error("Failed to suppress HDT automatic updates for this session.", ex);
+            }
+        }
+
+        internal static int InstallUpdateSuppressor(Assembly hdtAssembly, out Harmony harmony)
+        {
+            harmony = null;
+            if (hdtAssembly == null)
+                return 0;
+
+            var updaterType = hdtAssembly.GetType("Hearthstone_Deck_Tracker.Utility.Updating.Updater", throwOnError: false);
+            if (updaterType == null)
+                return 0;
+
+            harmony = new Harmony(UpdateSuppressorHarmonyId);
+            var patched = 0;
+            var voidPrefix = new HarmonyMethod(typeof(HostEntry).GetMethod(nameof(PrefixSkipVoid), BindingFlags.NonPublic | BindingFlags.Static));
+            var taskPrefix = new HarmonyMethod(typeof(HostEntry).GetMethod(nameof(PrefixSkipTask), BindingFlags.NonPublic | BindingFlags.Static));
+
+            patched += TryPatchUpdaterMethod(harmony, updaterType, "ApplyPendingUpdate", voidPrefix);
+            patched += TryPatchUpdaterMethod(harmony, updaterType, "StartupUpdateCheck", taskPrefix);
+            patched += TryPatchUpdaterMethod(harmony, updaterType, "CheckForUpdates", voidPrefix);
+            patched += TryPatchUpdaterMethod(harmony, updaterType, "ApplyUpdateWhenIdle", voidPrefix);
+
+            return patched;
+        }
+
+        private static int TryPatchUpdaterMethod(Harmony harmony, Type updaterType, string methodName, HarmonyMethod prefix)
+        {
+            try
+            {
+                MethodInfo target = null;
+                foreach (var m in updaterType.GetMethods(AnyStatic | BindingFlags.DeclaredOnly))
+                {
+                    if (string.Equals(m.Name, methodName, StringComparison.Ordinal))
+                    {
+                        target = m;
+                        break;
+                    }
+                }
+
+                if (target == null)
+                    return 0;
+
+                harmony.Patch(target, prefix: prefix);
+                return 1;
+            }
+            catch (Exception ex)
+            {
+                HostLogger.Warn("Could not suppress Updater." + methodName + ": " + ex.Message);
+                return 0;
+            }
+        }
+
+        private static bool PrefixSkipVoid() => false;
+
+        private static bool PrefixSkipTask(ref Task __result)
+        {
+            __result = Task.CompletedTask;
+            return false;
+        }
+
+        private static void TryLaunchUpdateWatcherIfUpdating()
+        {
+            if (Volatile.Read(ref _updateHandoffTriggered) != 0)
+                return;
+
+            if (string.IsNullOrWhiteSpace(_loaderDir) || string.IsNullOrWhiteSpace(_hdtExePath))
+                return;
+
+            try
+            {
+                if (!HostLocalization.AutoReattachAfterHdtUpdate)
+                    return;
+
+                if (!IsHdtUpdaterRunning(_hdtExePath))
+                    return;
+
+                if (Interlocked.CompareExchange(ref _updateHandoffTriggered, 1, 0) != 0)
+                    return;
+
+                var loaderExe = Path.Combine(_loaderDir, "HDT-Plugin-Loader.exe");
+                if (!File.Exists(loaderExe))
+                    return;
+
+                var pid = Process.GetCurrentProcess().Id;
+                var args = "--wait-update --old-pid " + pid + " --hdt-exe \"" + _hdtExePath + "\"";
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = loaderExe,
+                    Arguments = args,
+                    WorkingDirectory = _loaderDir,
+                    UseShellExecute = false
+                });
+                HostLogger.Info("Detected HDT Update.exe during exit; launched loader update watcher.");
+            }
+            catch (Exception ex)
+            {
+                HostLogger.Error("Failed to launch post-update re-attach watcher.", ex);
+            }
+        }
+
+        internal static bool IsHdtUpdaterRunning(string hdtExePath)
+        {
+            var expectedPaths = GetExpectedUpdaterPaths(hdtExePath);
+            if (expectedPaths.Count == 0)
+                return false;
+
+            Process[] procs;
+            try
+            {
+                procs = Process.GetProcessesByName("Update");
+            }
+            catch
+            {
+                return false;
+            }
+
+            try
+            {
+                for (var i = 0; i < procs.Length; i++)
+                {
+                    try
+                    {
+                        var procPath = procs[i].MainModule?.FileName;
+                        if (string.IsNullOrEmpty(procPath))
+                            continue;
+
+                        var fullProcPath = Path.GetFullPath(procPath);
+                        if (expectedPaths.Contains(fullProcPath))
+                            return true;
+                    }
+                    catch
+                    {
+                        // Ignore inaccessible or already exited Update processes.
+                    }
+                }
+            }
+            finally
+            {
+                for (var i = 0; i < procs.Length; i++)
+                    procs[i].Dispose();
+            }
+
+            return false;
+        }
+
+        internal static HashSet<string> GetExpectedUpdaterPaths(string hdtExePath)
+        {
+            var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(hdtExePath))
+                return result;
+
+            try
+            {
+                var exeDir = Path.GetDirectoryName(Path.GetFullPath(hdtExePath));
+                if (!string.IsNullOrEmpty(exeDir))
+                {
+                    result.Add(Path.Combine(exeDir, "Update.exe"));
+                    var parentDir = Path.GetDirectoryName(exeDir);
+                    if (!string.IsNullOrEmpty(parentDir))
+                        result.Add(Path.Combine(parentDir, "Update.exe"));
+                }
+            }
+            catch
+            {
+                // Ignore invalid path syntax.
+            }
+
+            return result;
+        }
+
+        private static string TryGetCurrentProcessExePath()
+        {
+            try
+            {
+                using (var proc = Process.GetCurrentProcess())
+                    return proc.MainModule?.FileName ?? string.Empty;
+            }
+            catch
+            {
+                return string.Empty;
             }
         }
 

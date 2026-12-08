@@ -13,6 +13,7 @@ using Xunit;
 
 namespace HdtPluginLoader.Tests
 {
+    [Collection(SharedRuntimeStateCollection.Name)]
     public sealed class MultiPluginAndInheritanceTests : IDisposable
     {
         private readonly string _tempRoot;
@@ -86,32 +87,191 @@ namespace MultiTest
             var config = new PluginConfigStore(Path.Combine(_tempRoot, "cfg.json"), Path.Combine(_tempRoot, "none.xml"));
             var rewriter = new PluginAssemblyRewriter(cacheDir);
             var manager = new PluginHostManager(_tempRoot, new HdtEventBridge(), pluginsDir, Path.Combine(_tempRoot, "portable"), config, rewriter);
+            try
+            {
+                Assert.Equal(2, manager.DiscoverAndLoadAll());
+                var snapshot = manager.GetPluginsSnapshot();
+                var alpha = snapshot.Single(p => p.Name == "PluginAlpha");
+                var beta = snapshot.Single(p => p.Name == "PluginBeta");
 
-            Assert.Equal(2, manager.DiscoverAndLoadAll());
-            var snapshot = manager.GetPluginsSnapshot();
-            var alpha = snapshot.Single(p => p.Name == "PluginAlpha");
-            var beta = snapshot.Single(p => p.Name == "PluginBeta");
+                var alphaType = alpha.Instance.GetType();
+                var betaType = beta.Instance.GetType();
+                int GetCalls(Type t) => (int)t.GetField("Calls").GetValue(null);
 
-            var alphaType = alpha.Instance.GetType();
-            var betaType = beta.Instance.GetType();
-            int GetCalls(Type t) => (int)t.GetField("Calls").GetValue(null);
+                // Both enabled -> both receive OnGameStart
+                ShimEventDispatcher.RaiseGameStart();
+                Assert.Equal(1, GetCalls(alphaType));
+                Assert.Equal(1, GetCalls(betaType));
 
-            // Both enabled -> both receive OnGameStart
-            ShimEventDispatcher.RaiseGameStart();
-            Assert.Equal(1, GetCalls(alphaType));
-            Assert.Equal(1, GetCalls(betaType));
+                // Disable only PluginAlpha -> PluginAlpha must NOT receive event, PluginBeta MUST still receive it
+                manager.SetEnabled(alpha, false);
+                ShimEventDispatcher.RaiseGameStart();
+                Assert.Equal(1, GetCalls(alphaType));
+                Assert.Equal(2, GetCalls(betaType));
 
-            // Disable only PluginAlpha -> PluginAlpha must NOT receive event, PluginBeta MUST still receive it
-            manager.SetEnabled(alpha, false);
-            ShimEventDispatcher.RaiseGameStart();
-            Assert.Equal(1, GetCalls(alphaType));
-            Assert.Equal(2, GetCalls(betaType));
+                // Re-enable PluginAlpha -> both receive event again (and without double-firing)
+                manager.SetEnabled(alpha, true);
+                ShimEventDispatcher.RaiseGameStart();
+                Assert.Equal(2, GetCalls(alphaType));
+                Assert.Equal(3, GetCalls(betaType));
+            }
+            finally
+            {
+                manager.Shutdown();
+            }
+        }
 
-            // Re-enable PluginAlpha -> both receive event again (and without double-firing)
-            manager.SetEnabled(alpha, true);
-            ShimEventDispatcher.RaiseGameStart();
-            Assert.Equal(2, GetCalls(alphaType));
-            Assert.Equal(3, GetCalls(betaType));
+        [Fact]
+        public void HostManager_ReEnablingPluginWithFreshOnLoadHelperDoesNotDoubleFireAndPreservesGuardedPlugins()
+        {
+            var pluginsDir = Path.Combine(_tempRoot, "plugins-toggle");
+            var cacheDir = Path.Combine(_tempRoot, "cache-toggle");
+            Directory.CreateDirectory(pluginsDir);
+
+            var toggleDll = Path.Combine(pluginsDir, "ToggleLifecycle.dll");
+            CompilePluginSource(toggleDll, @"
+using System;
+using System.Windows.Controls;
+using Hearthstone_Deck_Tracker.API;
+using Hearthstone_Deck_Tracker.Plugins;
+
+namespace ToggleTest
+{
+    public sealed class FreshHelperPlugin : IPlugin
+    {
+        public static int HelperCalls;
+        private sealed class Helper
+        {
+            public void HandleStart() { HelperCalls++; }
+        }
+        public string Name { get { return ""FreshHelper""; } }
+        public string Description { get { return """"; } }
+        public string ButtonText { get { return ""Settings""; } }
+        public string Author { get { return ""Test""; } }
+        public Version Version { get { return new Version(1, 0); } }
+        public MenuItem MenuItem { get { return null; } }
+        public void OnLoad()
+        {
+            var h = new Helper();
+            GameEvents.OnGameStart.Add(h.HandleStart);
+        }
+        public void OnUnload() { }
+        public void OnButtonPress() { }
+        public void OnUpdate() { }
+    }
+
+    public sealed class SubscribeOncePlugin : IPlugin
+    {
+        public static int GuardedCalls;
+        private bool _subscribed;
+        public string Name { get { return ""SubscribeOnce""; } }
+        public string Description { get { return """"; } }
+        public string ButtonText { get { return ""Settings""; } }
+        public string Author { get { return ""Test""; } }
+        public Version Version { get { return new Version(1, 0); } }
+        public MenuItem MenuItem { get { return null; } }
+        public void OnLoad()
+        {
+            if (!_subscribed)
+            {
+                _subscribed = true;
+                GameEvents.OnGameStart.Add(() => GuardedCalls++);
+            }
+        }
+        public void OnUnload() { }
+        public void OnButtonPress() { }
+        public void OnUpdate() { }
+    }
+}");
+
+            var config = new PluginConfigStore(Path.Combine(_tempRoot, "cfg-toggle.json"), Path.Combine(_tempRoot, "none.xml"));
+            var rewriter = new PluginAssemblyRewriter(cacheDir);
+            var manager = new PluginHostManager(_tempRoot, new HdtEventBridge(), pluginsDir, Path.Combine(_tempRoot, "portable-toggle"), config, rewriter);
+            try
+            {
+                Assert.Equal(2, manager.DiscoverAndLoadAll());
+                var snapshot = manager.GetPluginsSnapshot();
+                var fresh = snapshot.Single(p => p.Name == "FreshHelper");
+                var guarded = snapshot.Single(p => p.Name == "SubscribeOnce");
+
+                int GetFreshCalls() => (int)fresh.Instance.GetType().GetField("HelperCalls").GetValue(null);
+                int GetGuardedCalls() => (int)guarded.Instance.GetType().GetField("GuardedCalls").GetValue(null);
+
+                ShimEventDispatcher.RaiseGameStart();
+                Assert.Equal(1, GetFreshCalls());
+                Assert.Equal(1, GetGuardedCalls());
+
+                // Toggle both Off -> On twice
+                for (var cycle = 0; cycle < 2; cycle++)
+                {
+                    manager.SetEnabled(fresh, false);
+                    manager.SetEnabled(guarded, false);
+                    ShimEventDispatcher.RaiseGameStart();
+
+                    manager.SetEnabled(fresh, true);
+                    manager.SetEnabled(guarded, true);
+                }
+
+                // After re-enabling, each must fire exactly ONCE per event (no duplicate zombie handlers).
+                ShimEventDispatcher.RaiseGameStart();
+                Assert.Equal(2, GetFreshCalls());
+                Assert.Equal(2, GetGuardedCalls());
+            }
+            finally
+            {
+                manager.Shutdown();
+            }
+        }
+
+        [Fact]
+        public void HostManager_DiscoversNestedPublicPlugin()
+        {
+            var pluginsDir = Path.Combine(_tempRoot, "plugins-nested");
+            var cacheDir = Path.Combine(_tempRoot, "cache-nested");
+            Directory.CreateDirectory(pluginsDir);
+
+            // Nested public IPlugin
+            var nestedDll = Path.Combine(pluginsDir, "NestedPlugin.dll");
+            CompilePluginSource(nestedDll, @"
+using System;
+using System.Windows.Controls;
+using Hearthstone_Deck_Tracker.Plugins;
+
+namespace NestedNs
+{
+    public static class OuterHost
+    {
+        public sealed class InnerPlugin : IPlugin
+        {
+            public string Name { get { return ""NestedInner""; } }
+            public string Description { get { return """"; } }
+            public string ButtonText { get { return ""Settings""; } }
+            public string Author { get { return ""Test""; } }
+            public Version Version { get { return new Version(1, 0); } }
+            public MenuItem MenuItem { get { return null; } }
+            public void OnLoad() { }
+            public void OnUnload() { }
+            public void OnButtonPress() { }
+            public void OnUpdate() { }
+        }
+    }
+}");
+
+            var config = new PluginConfigStore(Path.Combine(_tempRoot, "cfg-nested.json"), Path.Combine(_tempRoot, "none.xml"));
+            var rewriter = new PluginAssemblyRewriter(cacheDir);
+            var manager = new PluginHostManager(_tempRoot, new HdtEventBridge(), pluginsDir, Path.Combine(_tempRoot, "portable-nested"), config, rewriter);
+            try
+            {
+                Assert.Equal(1, manager.DiscoverAndLoadAll());
+                var plugin = Assert.Single(manager.GetPluginsSnapshot());
+                Assert.Equal("NestedNs.OuterHost+InnerPlugin", plugin.PluginTypeName);
+                Assert.Equal("NestedInner", plugin.Name);
+                Assert.True(plugin.IsLoaded);
+            }
+            finally
+            {
+                manager.Shutdown();
+            }
         }
 
         [Fact]
@@ -156,10 +316,17 @@ namespace InheritTest
 
             var config = new PluginConfigStore(Path.Combine(_tempRoot, "cfg2.json"), Path.Combine(_tempRoot, "none2.xml"));
             var manager = new PluginHostManager(_tempRoot, new HdtEventBridge(), pluginsDir, Path.Combine(_tempRoot, "portable2"), config, rewriter);
-            Assert.Equal(1, manager.DiscoverAndLoadAll());
-            var plugin = Assert.Single(manager.GetPluginsSnapshot());
-            Assert.Equal("ConcreteDerived", plugin.Name);
-            Assert.True(plugin.IsLoaded);
+            try
+            {
+                Assert.Equal(1, manager.DiscoverAndLoadAll());
+                var plugin = Assert.Single(manager.GetPluginsSnapshot());
+                Assert.Equal("ConcreteDerived", plugin.Name);
+                Assert.True(plugin.IsLoaded);
+            }
+            finally
+            {
+                manager.Shutdown();
+            }
         }
 
         private static void CompilePluginSource(string outputDll, string csharpSource)

@@ -25,8 +25,22 @@ namespace HdtPluginHost.Runtime
         public string ButtonText { get; set; } = "Settings";
         public Version Version { get; set; }
 
-        public bool IsEnabled { get; set; }
-        public bool IsLoaded { get; set; }
+        private volatile bool _isEnabled;
+        private volatile bool _isLoaded;
+
+        public bool IsEnabled
+        {
+            get => _isEnabled;
+            set => _isEnabled = value;
+        }
+
+        public bool IsLoaded
+        {
+            get => _isLoaded;
+            set => _isLoaded = value;
+        }
+
+        internal int LoadGeneration { get; set; }
         public bool WasRewritten { get; set; }
         public string LastError { get; set; } = string.Empty;
 

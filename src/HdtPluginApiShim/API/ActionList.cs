@@ -31,14 +31,33 @@ namespace Hearthstone_Deck_Tracker.API
             var owner = ActionListOwnerResolver.Resolve(action);
             lock (_sync)
             {
+                var replaceIndex = -1;
                 for (var i = 0; i < _entries.Count; i++)
                 {
-                    var existing = _entries[i].Action;
+                    var existingEntry = _entries[i];
+                    var existing = existingEntry.Action;
                     if (ReferenceEquals(existing.Target, action.Target) && Equals(existing.Method, action.Method))
+                    {
+                        if (owner != null && existingEntry.Owner != null
+                            && ReferenceEquals(existingEntry.Owner.PluginInstance, owner.PluginInstance)
+                            && owner.LoadGeneration > existingEntry.Owner.LoadGeneration)
+                        {
+                            _entries[i] = new Entry(owner, action);
+                        }
                         return;
+                    }
+
+                    if (replaceIndex < 0
+                        && ActionListOwnerResolver.IsStaleOnLoadReplacement(existingEntry.Owner, existing.Method, owner, action.Method))
+                    {
+                        replaceIndex = i;
+                    }
                 }
 
-                _entries.Add(new Entry(owner, action));
+                if (replaceIndex >= 0)
+                    _entries[replaceIndex] = new Entry(owner, action);
+                else
+                    _entries.Add(new Entry(owner, action));
             }
         }
 
@@ -129,14 +148,33 @@ namespace Hearthstone_Deck_Tracker.API
             var owner = ActionListOwnerResolver.Resolve(action);
             lock (_sync)
             {
+                var replaceIndex = -1;
                 for (var i = 0; i < _entries.Count; i++)
                 {
-                    var existing = _entries[i].Action;
+                    var existingEntry = _entries[i];
+                    var existing = existingEntry.Action;
                     if (ReferenceEquals(existing.Target, action.Target) && Equals(existing.Method, action.Method))
+                    {
+                        if (owner != null && existingEntry.Owner != null
+                            && ReferenceEquals(existingEntry.Owner.PluginInstance, owner.PluginInstance)
+                            && owner.LoadGeneration > existingEntry.Owner.LoadGeneration)
+                        {
+                            _entries[i] = new Entry(owner, action);
+                        }
                         return;
+                    }
+
+                    if (replaceIndex < 0
+                        && ActionListOwnerResolver.IsStaleOnLoadReplacement(existingEntry.Owner, existing.Method, owner, action.Method))
+                    {
+                        replaceIndex = i;
+                    }
                 }
 
-                _entries.Add(new Entry(owner, action));
+                if (replaceIndex >= 0)
+                    _entries[replaceIndex] = new Entry(owner, action);
+                else
+                    _entries.Add(new Entry(owner, action));
             }
         }
 
@@ -289,7 +327,30 @@ namespace Hearthstone_Deck_Tracker.API
             if (ownerAssembly == null && ownerType == null && pluginInstance == null)
                 return null;
 
-            return new PluginSubscriberOwner(ownerAssembly, ownerType, pluginInstance);
+            var loadGeneration = pluginInstance != null
+                && ReferenceEquals(pluginInstance, ShimRuntime.CurrentPluginInstance)
+                ? ShimRuntime.CurrentLoadGeneration
+                : 0;
+
+            return new PluginSubscriberOwner(ownerAssembly, ownerType, pluginInstance, loadGeneration);
+        }
+
+        public static bool IsStaleOnLoadReplacement(
+            PluginSubscriberOwner existingOwner,
+            MethodInfo existingMethod,
+            PluginSubscriberOwner newOwner,
+            MethodInfo newMethod)
+        {
+            if (existingOwner == null || newOwner == null)
+                return false;
+            if (existingOwner.PluginInstance == null || newOwner.PluginInstance == null)
+                return false;
+            if (!ReferenceEquals(existingOwner.PluginInstance, newOwner.PluginInstance))
+                return false;
+            if (existingOwner.LoadGeneration <= 0 || newOwner.LoadGeneration <= existingOwner.LoadGeneration)
+                return false;
+
+            return Equals(existingMethod, newMethod);
         }
 
         private static Type FindPluginTypeInHierarchy(Type candidate)

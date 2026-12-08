@@ -173,7 +173,24 @@ namespace HdtPluginHost.Rewriting
                     }
 
                     if (redirected.Count == 0)
+                    {
+                        // If a sibling/companion DLL in the same directory references removed HDT APIs,
+                        // isolate this assembly in the cache so CLR invokes AssemblyResolve for the companion
+                        // instead of probing the unrewritten companion directly from sourceDir.
+                        if (!HasLocalDependencyRequiringRewrite(asm, Path.GetDirectoryName(dllPath), new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Path.GetFullPath(dllPath) }))
+                            return outcome;
+
+                        outcome.LoadPath = targetPath;
+                        if (File.Exists(targetPath))
+                        {
+                            outcome.FromCache = true;
+                            return outcome;
+                        }
+
+                        WriteBytesAtomically(targetDir, targetPath, sourceBytes, out var fromCache);
+                        outcome.FromCache = fromCache;
                         return outcome;
+                    }
 
                     outcome.WasRewritten = true;
                     outcome.RedirectedTypes.AddRange(redirected.OrderBy(x => x, StringComparer.Ordinal));
@@ -271,13 +288,110 @@ namespace HdtPluginHost.Rewriting
             if (type == null)
                 return;
 
-            if (!type.IsInterface && !type.IsAbstract && type.IsPublic && ImplementsIPlugin(type))
-                pluginTypes.Add(type.FullName);
+            if (!type.IsInterface && !type.IsAbstract && IsAccessiblePublic(type) && ImplementsIPlugin(type))
+                pluginTypes.Add(type.FullName.Replace('/', '+'));
 
             if (type.HasNestedTypes)
             {
                 foreach (var nested in type.NestedTypes)
                     CollectPluginTypes(nested, pluginTypes);
+            }
+        }
+
+        private static bool IsAccessiblePublic(TypeDefinition type)
+        {
+            if (type == null)
+                return false;
+
+            if (!type.IsNested)
+                return type.IsPublic;
+
+            return type.IsNestedPublic && IsAccessiblePublic(type.DeclaringType);
+        }
+
+        private bool HasLocalDependencyRequiringRewrite(AssemblyDefinition asm, string sourceDir, HashSet<string> visited)
+        {
+            if (asm == null || string.IsNullOrWhiteSpace(sourceDir) || !Directory.Exists(sourceDir))
+                return false;
+
+            foreach (var module in asm.Modules)
+            {
+                foreach (var asmRef in module.AssemblyReferences)
+                {
+                    var name = asmRef?.Name;
+                    if (string.IsNullOrEmpty(name)
+                        || string.Equals(name, HdtAssemblyName, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(name, _shimAssemblyName.Name, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    var candidate = Path.Combine(sourceDir, name + ".dll");
+                    if (!File.Exists(candidate))
+                        continue;
+
+                    var fullCandidate = Path.GetFullPath(candidate);
+                    if (!visited.Add(fullCandidate))
+                        continue;
+
+                    try
+                    {
+                        using (var resolver = CreateResolver(sourceDir))
+                        using (var fs = new FileStream(fullCandidate, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                        {
+                            var readerParams = new ReaderParameters
+                            {
+                                AssemblyResolver = resolver,
+                                ReadingMode = ReadingMode.Deferred
+                            };
+                            using (var depAsm = AssemblyDefinition.ReadAssembly(fs, readerParams))
+                            {
+                                foreach (var depMod in depAsm.Modules)
+                                {
+                                    if (depMod.GetTypeReferences().Any(ShouldRedirect))
+                                        return true;
+                                }
+
+                                if (HasLocalDependencyRequiringRewrite(depAsm, sourceDir, visited))
+                                    return true;
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        // Ignore native/unreadable local DLLs.
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        private static void WriteBytesAtomically(string targetDir, string targetPath, byte[] bytes, out bool fromCache)
+        {
+            fromCache = false;
+            Directory.CreateDirectory(targetDir);
+            var tempPath = targetPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllBytes(tempPath, bytes);
+                if (!File.Exists(targetPath))
+                {
+                    File.Move(tempPath, targetPath);
+                }
+                else
+                {
+                    File.Delete(tempPath);
+                    fromCache = true;
+                }
+            }
+            catch
+            {
+                TryDelete(tempPath);
+                if (File.Exists(targetPath))
+                {
+                    fromCache = true;
+                    return;
+                }
+                throw;
             }
         }
 

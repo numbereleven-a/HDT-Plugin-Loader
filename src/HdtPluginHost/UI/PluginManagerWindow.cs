@@ -13,8 +13,6 @@ namespace HdtPluginHost.UI
 {
     internal sealed class PluginManagerWindow : Window
     {
-        private static readonly bool IsRussian = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("ru", StringComparison.OrdinalIgnoreCase);
-
         private readonly PluginHostManager _manager;
         private readonly string _hdtVersion;
         private readonly StackPanel _listPanel;
@@ -338,6 +336,6 @@ namespace HdtPluginHost.UI
             }
         }
 
-        private static string T(string ru, string en) => IsRussian ? ru : en;
+        private static string T(string ru, string en) => HostLocalization.T(ru, en);
     }
 }

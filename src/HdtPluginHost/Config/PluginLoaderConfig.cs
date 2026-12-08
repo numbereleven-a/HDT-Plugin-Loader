@@ -26,6 +26,13 @@ namespace HdtPluginHost.Config
 
         [DataMember]
         public List<PluginStateEntry> Plugins { get; set; } = new List<PluginStateEntry>();
+
+        [OnDeserializing]
+        private void OnDeserializing(StreamingContext context)
+        {
+            AutoEnableNewPlugins = true;
+            Plugins = new List<PluginStateEntry>();
+        }
     }
 
     [DataContract]
@@ -45,6 +52,15 @@ namespace HdtPluginHost.Config
 
         [DataMember]
         public bool UserModified { get; set; }
+
+        [OnDeserializing]
+        private void OnDeserializing(StreamingContext context)
+        {
+            Id = string.Empty;
+            FileName = string.Empty;
+            Name = string.Empty;
+            Enabled = true;
+        }
     }
 
     public sealed class PluginConfigStore
@@ -348,10 +364,15 @@ namespace HdtPluginHost.Config
                     return idMatches;
             }
 
-            return entries
+            var fallback = entries
                 .Where(p => string.Equals(p.FileName, fileName, StringComparison.OrdinalIgnoreCase)
                          && (string.IsNullOrEmpty(legacyName) || string.IsNullOrEmpty(p.Name)))
                 .ToList();
+
+            if (!string.IsNullOrEmpty(legacyName) && fallback.Count != 1)
+                return new List<PluginStateEntry>();
+
+            return fallback;
         }
 
         private static string ExtractFileName(string rawPath)
@@ -365,13 +386,14 @@ namespace HdtPluginHost.Config
 
         private void SaveLocked()
         {
+            string tempPath = null;
             try
             {
                 var dir = Path.GetDirectoryName(_configPath);
                 if (!string.IsNullOrEmpty(dir))
                     Directory.CreateDirectory(dir);
 
-                var tempPath = _configPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                tempPath = _configPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 using (var ms = new MemoryStream())
                 {
                     var ser = new DataContractJsonSerializer(typeof(PluginLoaderConfigData));
@@ -386,6 +408,10 @@ namespace HdtPluginHost.Config
             }
             catch (Exception ex)
             {
+                if (!string.IsNullOrEmpty(tempPath))
+                {
+                    try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                }
                 HostLogger.Error("Failed to save plugin loader config.", ex);
             }
         }

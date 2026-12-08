@@ -185,6 +185,310 @@ class Program
             Assert.Equal(fromDisplay, parsed);
         }
 
+        [Fact]
+        public async System.Threading.Tasks.Task UpdateWatcher_WaitsForUpdaterAndReattachesToRestartedHdt()
+        {
+            var loaderDir = PrepareFakeLoaderDir();
+            var hdtRoot = Path.Combine(_tempRoot, "hdt-update-restart");
+            var currentDir = Path.Combine(hdtRoot, "current");
+            Directory.CreateDirectory(currentDir);
+
+            var fakeHdtExe = Path.Combine(currentDir, "FakeHdtPostUpdate.exe");
+            var fakeUpdateExe = Path.Combine(hdtRoot, "Update.exe");
+            var stagedBootstrap = Path.Combine(currentDir, BootstrapStager.BootstrapFileName);
+
+            // Fake HDT: creates PID mutex only when launched with HDT_PLUGIN_LOADER_DIR (simulating loader attach).
+            CompileExe(fakeHdtExe, @"
+using System;
+using System.Diagnostics;
+using System.Threading;
+class Program
+{
+    static int Main()
+    {
+        var pid = Process.GetCurrentProcess().Id;
+        var hasLoader = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(""HDT_PLUGIN_LOADER_DIR""));
+        Mutex pidMutex = null;
+        if (hasLoader)
+            pidMutex = new Mutex(true, ""Local\\HDT-Plugin-Loader-PID-"" + pid);
+        try
+        {
+            Thread.Sleep(15000);
+        }
+        finally
+        {
+            if (pidMutex != null) pidMutex.Dispose();
+        }
+        return 0;
+    }
+}");
+
+            // Fake Velopack Update.exe: wipes staged bootstrap, sleeps briefly, launches FakeHdt without loader, exits.
+            CompileExe(fakeUpdateExe, @"
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Threading;
+class Program
+{
+    static int Main()
+    {
+        var staged = @""" + stagedBootstrap.Replace("\"", "\"\"") + @""";
+        var hdtExe = @""" + fakeHdtExe.Replace("\"", "\"\"") + @""";
+        Thread.Sleep(400);
+        if (File.Exists(staged))
+            File.Delete(staged);
+        Process.Start(new ProcessStartInfo(hdtExe) { UseShellExecute = false });
+        Thread.Sleep(200);
+        return 0;
+    }
+}");
+
+            // Pre-stage bootstrap so we verify Update.exe wipes it and watcher restores it.
+            Assert.True(BootstrapStager.EnsureStaged(loaderDir, fakeHdtExe).Success);
+            Assert.True(File.Exists(stagedBootstrap));
+
+            var phases = new System.Collections.Generic.List<UpdateWaitPhase>();
+            int reattachedPid = 0;
+
+            using (var updater = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(fakeUpdateExe) { UseShellExecute = false }))
+            {
+                try
+                {
+                    Assert.True(HdtLocator.IsHdtUpdaterRunning(fakeHdtExe));
+                    Assert.True(HdtPluginHost.HostEntry.IsHdtUpdaterRunning(fakeHdtExe));
+
+                    var service = new HdtLauncherService(loaderDir, attachTimeout: TimeSpan.FromSeconds(5));
+                    var watcher = new HdtUpdateWatcher(
+                        service,
+                        oldProcessTimeout: TimeSpan.FromSeconds(3),
+                        updaterTimeout: TimeSpan.FromSeconds(10),
+                        postUpdateRestartTimeout: TimeSpan.FromSeconds(5),
+                        pollInterval: TimeSpan.FromMilliseconds(50),
+                        preRestartSettleDelay: TimeSpan.FromMilliseconds(150));
+
+                    var settings = new LauncherSettings { CustomHdtExePath = fakeHdtExe };
+                    var result = await watcher.WaitAndReattachAsync(
+                        settings,
+                        oldPid: null,
+                        hdtExePathOverride: fakeHdtExe,
+                        launchIfNoRestart: false,
+                        openManagerAfter: false,
+                        onPhaseChanged: p => phases.Add(p),
+                        cancellationToken: System.Threading.CancellationToken.None);
+
+                    reattachedPid = result.LaunchResult?.ProcessId ?? 0;
+
+                    Assert.Equal(UpdateWaitOutcome.Reattached, result.Outcome);
+                    Assert.NotNull(result.LaunchResult);
+                    Assert.Equal(LaunchStatus.Launched, result.LaunchResult.Status);
+                    Assert.True(result.LaunchResult.LoaderConfirmed);
+                    Assert.True(File.Exists(stagedBootstrap));
+                    Assert.Contains(UpdateWaitPhase.WaitingForUpdater, phases);
+                    Assert.Contains(UpdateWaitPhase.Reattaching, phases);
+                }
+                finally
+                {
+                    TryKillProcess(reattachedPid);
+                    TryKillAllByName("FakeHdtPostUpdate");
+                    if (updater != null)
+                        TryKillProcess(updater.Id);
+                }
+            }
+        }
+
+        [Fact]
+        public async System.Threading.Tasks.Task UpdateWatcher_RestoresBootstrapSilentlyWhenUpdaterDoesNotRestartHdt()
+        {
+            var loaderDir = PrepareFakeLoaderDir();
+            var hdtRoot = Path.Combine(_tempRoot, "hdt-update-silent");
+            var currentDir = Path.Combine(hdtRoot, "current");
+            Directory.CreateDirectory(currentDir);
+
+            var fakeHdtExe = Path.Combine(currentDir, "FakeHdtSilent.exe");
+            var fakeUpdateExe = Path.Combine(hdtRoot, "Update.exe");
+            var stagedBootstrap = Path.Combine(currentDir, BootstrapStager.BootstrapFileName);
+
+            File.WriteAllBytes(fakeHdtExe, new byte[] { 0x4D, 0x5A });
+            Assert.True(BootstrapStager.EnsureStaged(loaderDir, fakeHdtExe).Success);
+
+            CompileExe(fakeUpdateExe, @"
+using System.IO;
+using System.Threading;
+class Program
+{
+    static int Main()
+    {
+        var staged = @""" + stagedBootstrap.Replace("\"", "\"\"") + @""";
+        Thread.Sleep(250);
+        if (File.Exists(staged))
+            File.Delete(staged);
+        return 0;
+    }
+}");
+
+            using (var updater = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(fakeUpdateExe) { UseShellExecute = false }))
+            {
+                try
+                {
+                    var service = new HdtLauncherService(loaderDir, attachTimeout: TimeSpan.FromSeconds(3));
+                    var watcher = new HdtUpdateWatcher(
+                        service,
+                        oldProcessTimeout: TimeSpan.FromSeconds(2),
+                        updaterTimeout: TimeSpan.FromSeconds(5),
+                        postUpdateRestartTimeout: TimeSpan.FromMilliseconds(300),
+                        pollInterval: TimeSpan.FromMilliseconds(50),
+                        preRestartSettleDelay: TimeSpan.FromMilliseconds(50));
+
+                    var result = await watcher.WaitAndReattachAsync(
+                        new LauncherSettings { CustomHdtExePath = fakeHdtExe },
+                        oldPid: null,
+                        hdtExePathOverride: fakeHdtExe,
+                        launchIfNoRestart: false,
+                        openManagerAfter: false,
+                        onPhaseChanged: null,
+                        cancellationToken: System.Threading.CancellationToken.None);
+
+                    Assert.Equal(UpdateWaitOutcome.SilentUpdateStaged, result.Outcome);
+                    Assert.True(File.Exists(stagedBootstrap));
+                }
+                finally
+                {
+                    if (updater != null)
+                        TryKillProcess(updater.Id);
+                }
+            }
+        }
+
+        [Fact]
+        public async System.Threading.Tasks.Task UpdateWatcher_CancelsImmediatelyWhenRequested()
+        {
+            var loaderDir = PrepareFakeLoaderDir();
+            var hdtRoot = Path.Combine(_tempRoot, "hdt-update-cancel");
+            var currentDir = Path.Combine(hdtRoot, "current");
+            Directory.CreateDirectory(currentDir);
+
+            var fakeHdtExe = Path.Combine(currentDir, "FakeHdtCancel.exe");
+            var fakeUpdateExe = Path.Combine(hdtRoot, "Update.exe");
+            File.WriteAllBytes(fakeHdtExe, new byte[] { 0x4D, 0x5A });
+
+            CompileExe(fakeUpdateExe, @"
+using System.Threading;
+class Program
+{
+    static int Main()
+    {
+        Thread.Sleep(15000);
+        return 0;
+    }
+}");
+
+            using (var updater = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(fakeUpdateExe) { UseShellExecute = false }))
+            using (var cts = new System.Threading.CancellationTokenSource(250))
+            {
+                try
+                {
+                    var service = new HdtLauncherService(loaderDir, attachTimeout: TimeSpan.FromSeconds(3));
+                    var watcher = new HdtUpdateWatcher(
+                        service,
+                        updaterTimeout: TimeSpan.FromSeconds(15),
+                        pollInterval: TimeSpan.FromMilliseconds(50));
+
+                    var result = await watcher.WaitAndReattachAsync(
+                        new LauncherSettings { CustomHdtExePath = fakeHdtExe },
+                        oldPid: null,
+                        hdtExePathOverride: fakeHdtExe,
+                        launchIfNoRestart: true,
+                        openManagerAfter: false,
+                        onPhaseChanged: null,
+                        cancellationToken: cts.Token);
+
+                    Assert.Equal(UpdateWaitOutcome.Cancelled, result.Outcome);
+                }
+                finally
+                {
+                    if (updater != null)
+                        TryKillProcess(updater.Id);
+                }
+            }
+        }
+
+        [Fact]
+        public async System.Threading.Tasks.Task HdtUpdateService_AppliesLocalPackageViaUpdateExeAndPassesExpectedArgs()
+        {
+            var hdtRoot = Path.Combine(_tempRoot, "hdt-apply-test");
+            var currentDir = Path.Combine(hdtRoot, "current");
+            var packagesDir = Path.Combine(hdtRoot, "packages");
+            Directory.CreateDirectory(currentDir);
+            Directory.CreateDirectory(packagesDir);
+
+            var fakeHdtExe = Path.Combine(currentDir, "HearthstoneDeckTracker.exe");
+            var fakeUpdateExe = Path.Combine(hdtRoot, "Update.exe");
+            var localPkg = Path.Combine(packagesDir, "HearthstoneDeckTracker-1.61.14-full.nupkg");
+            var argsLog = Path.Combine(_tempRoot, "update-apply-args.txt");
+
+            File.WriteAllBytes(fakeHdtExe, new byte[] { 0x4D, 0x5A });
+            File.WriteAllBytes(localPkg, new byte[] { 10, 20, 30, 40 });
+            File.WriteAllText(
+                Path.Combine(currentDir, "sq.version"),
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?><package><metadata><version>1.61.13</version></metadata></package>");
+
+            CompileExe(fakeUpdateExe, @"
+using System;
+using System.IO;
+class Program
+{
+    static int Main(string[] args)
+    {
+        File.WriteAllText(@""" + argsLog.Replace("\"", "\"\"") + @""", string.Join("" "", args));
+        return 0;
+    }
+}");
+
+            var check = await HdtUpdateService.CheckForUpdateAsync(fakeHdtExe, feedUrl: null);
+            Assert.True(check.UpdateAvailable);
+            Assert.True(check.AlreadyDownloaded);
+
+            var sawApplying = false;
+            var apply = await HdtUpdateService.DownloadAndApplyUpdateAsync(
+                check,
+                p => { if (p.IsApplying) sawApplying = true; },
+                System.Threading.CancellationToken.None);
+
+            Assert.True(apply.Success, apply.Error);
+            Assert.True(sawApplying);
+            Assert.True(File.Exists(argsLog));
+            var captured = File.ReadAllText(argsLog);
+            Assert.Contains("apply", captured);
+            Assert.Contains("--silent", captured);
+            Assert.Contains("--norestart", captured);
+            Assert.Contains("--package", captured);
+            Assert.Contains("HearthstoneDeckTracker-1.61.14-full.nupkg", captured);
+        }
+
+        private static void TryKillAllByName(string processName)
+        {
+            try
+            {
+                foreach (var p in System.Diagnostics.Process.GetProcessesByName(processName))
+                {
+                    using (p)
+                    {
+                        try
+                        {
+                            if (!p.HasExited)
+                            {
+                                p.Kill();
+                                p.WaitForExit(2000);
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+
         private string PrepareFakeLoaderDir()
         {
             var dir = Path.Combine(_tempRoot, "loader-" + Guid.NewGuid().ToString("N"));
@@ -199,6 +503,8 @@ namespace HdtPluginBootstrap
 }");
             File.WriteAllBytes(Path.Combine(dir, BootstrapStager.HostFileName), new byte[] { 1, 2, 3 });
             File.WriteAllBytes(Path.Combine(dir, BootstrapStager.ShimFileName), new byte[] { 1, 2, 3 });
+            File.WriteAllBytes(Path.Combine(dir, BootstrapStager.HarmonyFileName), new byte[] { 1, 2, 3 });
+            File.WriteAllBytes(Path.Combine(dir, BootstrapStager.CecilFileName), new byte[] { 1, 2, 3 });
             return dir;
         }
 

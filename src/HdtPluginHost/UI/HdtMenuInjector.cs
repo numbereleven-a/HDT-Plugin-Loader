@@ -16,7 +16,7 @@ namespace HdtPluginHost.UI
     internal sealed class HdtMenuInjector
     {
         private const string ShowManagerEventPrefix = "Local\\HDT-Plugin-Loader-ShowManager-";
-        private static readonly bool IsRussian = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("ru", StringComparison.OrdinalIgnoreCase);
+        private const int MaxLayoutRetries = 20;
 
         private readonly PluginHostManager _manager;
         private readonly Window _mainWindow;
@@ -28,6 +28,10 @@ namespace HdtPluginHost.UI
         private EventWaitHandle _showManagerSignal;
         private volatile bool _stopped;
         private bool _menuDirty = true;
+        private bool _subscribedPluginsChanged;
+        private bool _retrySubscribed;
+        private int _layoutRetryCount;
+        private DateTime _lastLayoutRetryUtc = DateTime.MinValue;
 
         public HdtMenuInjector(PluginHostManager manager, Window mainWindow, string hdtVersion)
         {
@@ -38,22 +42,37 @@ namespace HdtPluginHost.UI
 
         public bool Attach()
         {
-            if (_mainWindow == null)
+            if (_mainWindow == null || _stopped)
                 return false;
 
             try
             {
+                // Always start the external ShowManager listener even if the menu visual tree
+                // is not ready yet (e.g., when HDT starts minimized to tray).
+                StartExternalSignalListener();
+
                 _hostMenu = FindMainWindowMenu(_mainWindow);
                 if (_hostMenu == null)
                 {
-                    HostLogger.Warn("Could not locate MainWindow Menu control; retrying on LayoutUpdated.");
-                    _mainWindow.Loaded += OnMainWindowLoadedRetry;
+                    if (!_retrySubscribed)
+                    {
+                        _retrySubscribed = true;
+                        HostLogger.Warn("Could not locate MainWindow Menu control; retrying when MainWindow layout/visibility updates.");
+                        if (!_mainWindow.IsLoaded)
+                            _mainWindow.Loaded += OnMainWindowLoadedRetry;
+                        _mainWindow.IsVisibleChanged += OnMainWindowVisibleRetry;
+                        _mainWindow.LayoutUpdated += OnMainWindowLayoutRetry;
+                    }
                     return false;
                 }
 
+                UnsubscribeAttachRetries();
                 InstallPluginsMenuItem();
-                _manager.PluginsChanged += OnPluginsChanged;
-                StartExternalSignalListener();
+                if (!_subscribedPluginsChanged)
+                {
+                    _manager.PluginsChanged += OnPluginsChanged;
+                    _subscribedPluginsChanged = true;
+                }
                 return true;
             }
             catch (Exception ex)
@@ -100,13 +119,50 @@ namespace HdtPluginHost.UI
         public void Detach()
         {
             _stopped = true;
-            _manager.PluginsChanged -= OnPluginsChanged;
+            if (_subscribedPluginsChanged)
+            {
+                _manager.PluginsChanged -= OnPluginsChanged;
+                _subscribedPluginsChanged = false;
+            }
 
             try
             {
-                _showManagerSignal?.Set();
-                _showManagerSignal?.Dispose();
-                _showManagerSignal = null;
+                if (_mainWindow != null)
+                {
+                    Action uiCleanup = () =>
+                    {
+                        UnsubscribeAttachRetries();
+                        if (_managerWindow != null)
+                        {
+                            try { _managerWindow.Close(); } catch { }
+                            _managerWindow = null;
+                        }
+                        if (_hostMenu != null && _pluginsRootMenu != null)
+                        {
+                            _pluginsRootMenu.SubmenuOpened -= OnRootSubmenuOpened;
+                            _hostMenu.Items.Remove(_pluginsRootMenu);
+                        }
+                    };
+
+                    if (_mainWindow.Dispatcher.CheckAccess())
+                        uiCleanup();
+                    else
+                        _mainWindow.Dispatcher.BeginInvoke(uiCleanup);
+                }
+            }
+            catch
+            {
+                // Ignore UI cleanup errors during teardown.
+            }
+
+            try
+            {
+                var signal = Interlocked.Exchange(ref _showManagerSignal, null);
+                if (signal != null)
+                {
+                    try { signal.Set(); } catch { }
+                    signal.Dispose();
+                }
             }
             catch
             {
@@ -116,9 +172,47 @@ namespace HdtPluginHost.UI
 
         private void OnMainWindowLoadedRetry(object sender, RoutedEventArgs e)
         {
+            TryRetryAttach();
+        }
+
+        private void OnMainWindowVisibleRetry(object sender, DependencyPropertyChangedEventArgs e)
+        {
+            if (_mainWindow != null && _mainWindow.IsVisible)
+                TryRetryAttach();
+        }
+
+        private void OnMainWindowLayoutRetry(object sender, EventArgs e)
+        {
+            var now = DateTime.UtcNow;
+            if ((now - _lastLayoutRetryUtc).TotalMilliseconds < 500)
+                return;
+
+            _lastLayoutRetryUtc = now;
+            _layoutRetryCount++;
+            if (TryRetryAttach() || _layoutRetryCount >= MaxLayoutRetries)
+                _mainWindow.LayoutUpdated -= OnMainWindowLayoutRetry;
+        }
+
+        private bool TryRetryAttach()
+        {
+            if (_stopped || _pluginsRootMenu != null)
+            {
+                UnsubscribeAttachRetries();
+                return true;
+            }
+
+            return Attach();
+        }
+
+        private void UnsubscribeAttachRetries()
+        {
+            if (!_retrySubscribed || _mainWindow == null)
+                return;
+
+            _retrySubscribed = false;
             _mainWindow.Loaded -= OnMainWindowLoadedRetry;
-            if (_pluginsRootMenu == null)
-                Attach();
+            _mainWindow.IsVisibleChanged -= OnMainWindowVisibleRetry;
+            _mainWindow.LayoutUpdated -= OnMainWindowLayoutRetry;
         }
 
         private void InstallPluginsMenuItem()
@@ -260,17 +354,21 @@ namespace HdtPluginHost.UI
 
         private void StartExternalSignalListener()
         {
+            if (_showManagerSignal != null || _stopped)
+                return;
+
             try
             {
                 var name = ShowManagerEventPrefix + Process.GetCurrentProcess().Id;
-                _showManagerSignal = new EventWaitHandle(false, EventResetMode.AutoReset, name);
+                var signal = new EventWaitHandle(false, EventResetMode.AutoReset, name);
+                _showManagerSignal = signal;
                 var listener = new Thread(() =>
                 {
                     while (!_stopped)
                     {
                         try
                         {
-                            if (_showManagerSignal == null || !_showManagerSignal.WaitOne())
+                            if (!signal.WaitOne())
                                 break;
                             if (_stopped)
                                 break;
@@ -370,6 +468,6 @@ namespace HdtPluginHost.UI
             return path;
         }
 
-        private static string T(string ru, string en) => IsRussian ? ru : en;
+        private static string T(string ru, string en) => HostLocalization.T(ru, en);
     }
 }

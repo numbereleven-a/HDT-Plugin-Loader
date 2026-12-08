@@ -13,12 +13,14 @@ namespace Hearthstone_Deck_Tracker.API
         public Assembly Assembly { get; }
         public Type OwnerType { get; }
         public IPlugin PluginInstance { get; }
+        public int LoadGeneration { get; }
 
-        public PluginSubscriberOwner(Assembly assembly, Type ownerType, IPlugin pluginInstance)
+        public PluginSubscriberOwner(Assembly assembly, Type ownerType, IPlugin pluginInstance, int loadGeneration = 0)
         {
             Assembly = assembly;
             OwnerType = ownerType;
             PluginInstance = pluginInstance;
+            LoadGeneration = loadGeneration;
         }
     }
 
@@ -30,6 +32,9 @@ namespace Hearthstone_Deck_Tracker.API
         [ThreadStatic]
         private static Type _currentPluginType;
 
+        [ThreadStatic]
+        private static int _currentLoadGeneration;
+
         public static Func<Assembly, bool> IsPluginAssemblyEnabled { get; set; }
         public static Func<PluginSubscriberOwner, bool> IsSubscriberEnabled { get; set; }
         public static Action<string, Exception> ErrorLogger { get; set; }
@@ -38,14 +43,17 @@ namespace Hearthstone_Deck_Tracker.API
 
         internal static IPlugin CurrentPluginInstance => _currentPluginInstance;
         internal static Type CurrentPluginType => _currentPluginType;
+        internal static int CurrentLoadGeneration => _currentLoadGeneration;
 
-        internal static IDisposable PushPluginScope(Type pluginType, IPlugin pluginInstance)
+        internal static IDisposable PushPluginScope(Type pluginType, IPlugin pluginInstance, int loadGeneration = 0)
         {
             var prevType = _currentPluginType;
             var prevInstance = _currentPluginInstance;
+            var prevGen = _currentLoadGeneration;
             _currentPluginType = pluginType ?? pluginInstance?.GetType();
             _currentPluginInstance = pluginInstance;
-            return new ScopePopper(prevType, prevInstance);
+            _currentLoadGeneration = loadGeneration;
+            return new ScopePopper(prevType, prevInstance, prevGen);
         }
 
         internal static bool IsEnabled(PluginSubscriberOwner owner)
@@ -111,12 +119,14 @@ namespace Hearthstone_Deck_Tracker.API
         {
             private readonly Type _prevType;
             private readonly IPlugin _prevInstance;
+            private readonly int _prevGen;
             private bool _disposed;
 
-            public ScopePopper(Type prevType, IPlugin prevInstance)
+            public ScopePopper(Type prevType, IPlugin prevInstance, int prevGen)
             {
                 _prevType = prevType;
                 _prevInstance = prevInstance;
+                _prevGen = prevGen;
             }
 
             public void Dispose()
@@ -126,6 +136,7 @@ namespace Hearthstone_Deck_Tracker.API
                 _disposed = true;
                 _currentPluginType = _prevType;
                 _currentPluginInstance = _prevInstance;
+                _currentLoadGeneration = _prevGen;
             }
         }
     }

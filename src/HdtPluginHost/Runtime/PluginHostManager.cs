@@ -22,6 +22,7 @@ namespace HdtPluginHost.Runtime
         private readonly List<PluginRecord> _plugins = new List<PluginRecord>();
         private readonly HashSet<string> _loadedPluginIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<Assembly, bool> _enabledAssemblies = new ConcurrentDictionary<Assembly, bool>();
+        private readonly ConcurrentDictionary<Assembly, string> _assemblySourceDirs = new ConcurrentDictionary<Assembly, string>();
         private readonly HashSet<string> _companionSearchDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         private readonly string _loaderDir;
@@ -31,8 +32,10 @@ namespace HdtPluginHost.Runtime
         private readonly PluginAssemblyRewriter _rewriter;
         private readonly HdtEventBridge _eventBridge;
 
+        [ThreadStatic]
+        private static HashSet<string> _resolvingCompanions;
+
         private DispatcherTimer _updateTimer;
-        private int _resolvingCompanion;
         private bool _shuttingDown;
 
         public event Action PluginsChanged;
@@ -172,7 +175,13 @@ namespace HdtPluginHost.Runtime
                 if (!record.IsLoaded && record.IsEnabled)
                     LoadInstance(record);
 
-                record.Instance.OnButtonPress();
+                if (!record.IsLoaded)
+                    return;
+
+                using (ShimRuntime.PushPluginScope(record.Instance.GetType(), record.Instance))
+                {
+                    record.Instance.OnButtonPress();
+                }
             }
             catch (Exception ex)
             {
@@ -209,6 +218,7 @@ namespace HdtPluginHost.Runtime
             }
 
             _eventBridge.Uninstall();
+            AppDomain.CurrentDomain.AssemblyResolve -= ResolvePluginCompanionAssembly;
             HostLogger.Info("Plugin host shut down cleanly.");
         }
 
@@ -249,17 +259,18 @@ namespace HdtPluginHost.Runtime
 
             var fileName = Path.GetFileName(dllPath);
             var sourceDir = Path.GetDirectoryName(dllPath);
-            if (!string.IsNullOrEmpty(sourceDir))
-            {
-                lock (_companionSearchDirs)
-                    _companionSearchDirs.Add(sourceDir);
-            }
 
             // Skip if every plugin type in this DLL is already registered.
             lock (_sync)
             {
                 if (inspection.PluginTypeNames.All(t => _loadedPluginIds.Contains(BuildPluginId(fileName, t))))
                     return 0;
+            }
+
+            if (!string.IsNullOrEmpty(sourceDir))
+            {
+                lock (_companionSearchDirs)
+                    _companionSearchDirs.Add(sourceDir);
             }
 
             RewriteOutcome rewrite;
@@ -287,6 +298,10 @@ namespace HdtPluginHost.Runtime
             try
             {
                 loadedAssembly = Assembly.LoadFrom(rewrite.LoadPath);
+                if (!string.IsNullOrEmpty(sourceDir))
+                    _assemblySourceDirs[loadedAssembly] = sourceDir;
+                // Keep newly loaded assembly gated until enabled plugins inside it finish loading.
+                _enabledAssemblies.TryAdd(loadedAssembly, false);
             }
             catch (Exception ex)
             {
@@ -396,9 +411,10 @@ namespace HdtPluginHost.Runtime
             try
             {
                 record.LastError = string.Empty;
+                record.LoadGeneration++;
                 record.IsLoaded = true;
                 UpdateAssemblyEnabledFlag(record.Assembly, forceEnabled: true);
-                using (ShimRuntime.PushPluginScope(record.Instance.GetType(), record.Instance))
+                using (ShimRuntime.PushPluginScope(record.Instance.GetType(), record.Instance, record.LoadGeneration))
                 {
                     record.Instance.OnLoad();
                 }
@@ -454,7 +470,10 @@ namespace HdtPluginHost.Runtime
 
                 try
                 {
-                    record.Instance.OnUpdate();
+                    using (ShimRuntime.PushPluginScope(record.Instance.GetType(), record.Instance))
+                    {
+                        record.Instance.OnUpdate();
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -538,12 +557,13 @@ namespace HdtPluginHost.Runtime
 
         private Assembly ResolvePluginCompanionAssembly(object sender, ResolveEventArgs args)
         {
-            if (System.Threading.Interlocked.CompareExchange(ref _resolvingCompanion, 1, 0) != 0)
-                return null;
+            string simpleName = null;
+            HashSet<string> inProgress = null;
+            var added = false;
 
             try
             {
-                var simpleName = new AssemblyName(args.Name).Name;
+                simpleName = new AssemblyName(args.Name).Name;
                 if (string.IsNullOrEmpty(simpleName))
                     return null;
 
@@ -553,18 +573,32 @@ namespace HdtPluginHost.Runtime
                 if (string.Equals(simpleName, typeof(IPlugin).Assembly.GetName().Name, StringComparison.OrdinalIgnoreCase))
                     return typeof(IPlugin).Assembly;
 
-                string[] dirs;
-                lock (_companionSearchDirs)
-                    dirs = _companionSearchDirs.ToArray();
+                inProgress = _resolvingCompanions;
+                if (inProgress == null)
+                    _resolvingCompanions = inProgress = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-                for (var i = 0; i < dirs.Length; i++)
+                added = inProgress.Add(simpleName);
+                if (!added)
+                    return null;
+
+                var dirs = BuildOrderedCompanionSearchDirs(args.RequestingAssembly);
+                for (var i = 0; i < dirs.Count; i++)
                 {
                     var candidate = Path.Combine(dirs[i], simpleName + ".dll");
                     if (!File.Exists(candidate))
                         continue;
 
-                    var outcome = _rewriter.PrepareForLoad(candidate);
-                    return Assembly.LoadFrom(outcome.LoadPath);
+                    try
+                    {
+                        var outcome = _rewriter.PrepareForLoad(candidate);
+                        var resolved = Assembly.LoadFrom(outcome.LoadPath);
+                        _assemblySourceDirs[resolved] = dirs[i];
+                        return resolved;
+                    }
+                    catch (BadImageFormatException)
+                    {
+                        // Skip non-managed/incompatible DLLs and keep probing remaining directories.
+                    }
                 }
             }
             catch (Exception ex)
@@ -573,10 +607,36 @@ namespace HdtPluginHost.Runtime
             }
             finally
             {
-                System.Threading.Interlocked.Exchange(ref _resolvingCompanion, 0);
+                if (added && inProgress != null && simpleName != null)
+                    inProgress.Remove(simpleName);
             }
 
             return null;
+        }
+
+        private List<string> BuildOrderedCompanionSearchDirs(Assembly requestingAssembly)
+        {
+            var result = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            if (requestingAssembly != null
+                && _assemblySourceDirs.TryGetValue(requestingAssembly, out var preferredDir)
+                && !string.IsNullOrEmpty(preferredDir)
+                && seen.Add(preferredDir))
+            {
+                result.Add(preferredDir);
+            }
+
+            lock (_companionSearchDirs)
+            {
+                foreach (var dir in _companionSearchDirs)
+                {
+                    if (seen.Add(dir))
+                        result.Add(dir);
+                }
+            }
+
+            return result;
         }
 
         private void RaisePluginsChanged()

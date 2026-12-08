@@ -5,6 +5,7 @@ using Xunit;
 
 namespace HdtPluginLoader.Tests
 {
+    [Collection(SharedRuntimeStateCollection.Name)]
     public sealed class PluginConfigStoreTests : IDisposable
     {
         private readonly string _tempRoot;

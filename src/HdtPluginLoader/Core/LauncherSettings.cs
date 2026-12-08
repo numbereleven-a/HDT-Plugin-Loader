@@ -15,10 +15,26 @@ namespace HdtPluginLoader.Core
         public bool AutoRestartIfRunningWithoutLoader { get; set; }
 
         [DataMember]
+        public bool AutoReattachAfterHdtUpdate { get; set; } = true;
+
+        [DataMember]
+        public bool CheckHdtUpdatesOnLaunch { get; set; } = true;
+
+        [DataMember]
         public bool CheckForUpdates { get; set; } = true;
 
         [DataMember]
         public string Language { get; set; } = string.Empty;
+
+        [OnDeserializing]
+        private void OnDeserializing(StreamingContext context)
+        {
+            CustomHdtExePath = string.Empty;
+            AutoReattachAfterHdtUpdate = true;
+            CheckHdtUpdatesOnLaunch = true;
+            CheckForUpdates = true;
+            Language = string.Empty;
+        }
 
         public static string DefaultPath => Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -53,17 +69,25 @@ namespace HdtPluginLoader.Core
                 Directory.CreateDirectory(dir);
 
             var tempPath = filePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            using (var ms = new MemoryStream())
+            try
             {
-                var ser = new DataContractJsonSerializer(typeof(LauncherSettings));
-                ser.WriteObject(ms, this);
-                File.WriteAllBytes(tempPath, ms.ToArray());
-            }
+                using (var ms = new MemoryStream())
+                {
+                    var ser = new DataContractJsonSerializer(typeof(LauncherSettings));
+                    ser.WriteObject(ms, this);
+                    File.WriteAllBytes(tempPath, ms.ToArray());
+                }
 
-            if (File.Exists(filePath))
-                File.Replace(tempPath, filePath, null);
-            else
-                File.Move(tempPath, filePath);
+                if (File.Exists(filePath))
+                    File.Replace(tempPath, filePath, null);
+                else
+                    File.Move(tempPath, filePath);
+            }
+            catch
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                throw;
+            }
         }
     }
 }

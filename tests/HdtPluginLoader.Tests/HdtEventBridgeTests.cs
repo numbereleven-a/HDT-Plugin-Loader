@@ -12,6 +12,7 @@ using Xunit;
 
 namespace HdtPluginLoader.Tests
 {
+    [Collection(SharedRuntimeStateCollection.Name)]
     public sealed class HdtEventBridgeTests : IDisposable
     {
         private readonly HdtEventBridge _bridge = new HdtEventBridge();
@@ -201,6 +202,63 @@ namespace HdtPluginLoader.Tests
             _bridge.Uninstall();
             raiseActiveDeck.Invoke(deckListInst, new object[] { deck2 });
             Assert.Equal(2, selectedDecks.Count);
+        }
+
+        [Fact]
+        public async System.Threading.Tasks.Task HostEntry_InstallUpdateSuppressorSkipsAllUpdaterMethodsForSession()
+        {
+            var asmBuilder = AssemblyBuilder.DefineDynamicAssembly(
+                new AssemblyName("FakeHdtUpdater_" + Guid.NewGuid().ToString("N")),
+                AssemblyBuilderAccess.Run);
+            var mod = asmBuilder.DefineDynamicModule("Main");
+            var updater = mod.DefineType("Hearthstone_Deck_Tracker.Utility.Updating.Updater", TypeAttributes.Public | TypeAttributes.Class);
+            var callsField = updater.DefineField("Calls", typeof(int), FieldAttributes.Public | FieldAttributes.Static);
+
+            void EmitIncVoid(string name, Type[] args)
+            {
+                var m = updater.DefineMethod(name, MethodAttributes.Public | MethodAttributes.Static, typeof(void), args);
+                var il = m.GetILGenerator();
+                il.Emit(OpCodes.Ldsfld, callsField);
+                il.Emit(OpCodes.Ldc_I4_1);
+                il.Emit(OpCodes.Add);
+                il.Emit(OpCodes.Stsfld, callsField);
+                il.Emit(OpCodes.Ret);
+            }
+
+            EmitIncVoid("ApplyPendingUpdate", Type.EmptyTypes);
+            EmitIncVoid("CheckForUpdates", new[] { typeof(bool) });
+            EmitIncVoid("ApplyUpdateWhenIdle", Type.EmptyTypes);
+
+            var suc = updater.DefineMethod("StartupUpdateCheck", MethodAttributes.Public | MethodAttributes.Static, typeof(System.Threading.Tasks.Task), Type.EmptyTypes);
+            var sucIl = suc.GetILGenerator();
+            sucIl.Emit(OpCodes.Ldsfld, callsField);
+            sucIl.Emit(OpCodes.Ldc_I4_1);
+            sucIl.Emit(OpCodes.Add);
+            sucIl.Emit(OpCodes.Stsfld, callsField);
+            sucIl.Emit(OpCodes.Call, typeof(System.Threading.Tasks.Task).GetProperty("CompletedTask").GetGetMethod());
+            sucIl.Emit(OpCodes.Ret);
+
+            var updaterType = updater.CreateType();
+
+            var patched = HdtPluginHost.HostEntry.InstallUpdateSuppressor(asmBuilder, out var harmony);
+            try
+            {
+                Assert.Equal(4, patched);
+                Assert.NotNull(harmony);
+
+                updaterType.GetMethod("ApplyPendingUpdate").Invoke(null, null);
+                updaterType.GetMethod("CheckForUpdates").Invoke(null, new object[] { true });
+                updaterType.GetMethod("ApplyUpdateWhenIdle").Invoke(null, null);
+                var task = (System.Threading.Tasks.Task)updaterType.GetMethod("StartupUpdateCheck").Invoke(null, null);
+                Assert.NotNull(task);
+                await task;
+
+                Assert.Equal(0, (int)updaterType.GetField("Calls").GetValue(null));
+            }
+            finally
+            {
+                harmony?.UnpatchAll("HdtPluginLoader.UpdateSuppressor");
+            }
         }
 
         private static Assembly BuildFakeHdtAssembly(

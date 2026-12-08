@@ -1,5 +1,9 @@
 using System;
+using System.IO;
 using System.Net.Http;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
@@ -16,6 +20,16 @@ namespace HdtPluginLoader.Core
     {
         private const string DefaultRepo = "numbereleven-a/HDT-Plugin-Loader";
 
+        [DataContract]
+        private sealed class GitHubLatestReleaseDto
+        {
+            [DataMember(Name = "tag_name")]
+            public string TagName { get; set; }
+
+            [DataMember(Name = "html_url")]
+            public string HtmlUrl { get; set; }
+        }
+
         public static async Task<UpdateCheckResult> CheckLatestAsync(Version currentVersion, string repo = DefaultRepo)
         {
             var result = new UpdateCheckResult();
@@ -30,23 +44,7 @@ namespace HdtPluginLoader.Core
                     var json = await client.GetStringAsync("https://api.github.com/repos/" + repo + "/releases/latest")
                         .ConfigureAwait(false);
 
-                    var tagMatch = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"([^\"]+)\"");
-                    if (!tagMatch.Success)
-                        return result;
-
-                    var tag = tagMatch.Groups[1].Value.Trim();
-                    if (!TryParseVersion(tag, out var latest))
-                        return result;
-
-                    if (latest > NormalizeVersion(currentVersion))
-                    {
-                        var urlMatch = Regex.Match(json, "\"html_url\"\\s*:\\s*\"([^\"]+)\"");
-                        result.UpdateAvailable = true;
-                        result.LatestVersion = tag;
-                        result.ReleaseUrl = urlMatch.Success
-                            ? urlMatch.Groups[1].Value
-                            : "https://github.com/" + repo + "/releases/latest";
-                    }
+                    return ParseLatestReleaseJson(json, currentVersion, repo);
                 }
             }
             catch
@@ -55,6 +53,49 @@ namespace HdtPluginLoader.Core
             }
 
             return result;
+        }
+
+        internal static UpdateCheckResult ParseLatestReleaseJson(string json, Version currentVersion, string repo = DefaultRepo)
+        {
+            var result = new UpdateCheckResult();
+            if (string.IsNullOrWhiteSpace(json) || currentVersion == null)
+                return result;
+
+            GitHubLatestReleaseDto dto;
+            using (var ms = new MemoryStream(Encoding.UTF8.GetBytes(json)))
+            {
+                var ser = new DataContractJsonSerializer(typeof(GitHubLatestReleaseDto));
+                dto = ser.ReadObject(ms) as GitHubLatestReleaseDto;
+            }
+
+            var tag = dto?.TagName?.Trim();
+            if (string.IsNullOrEmpty(tag) || !TryParseVersion(tag, out var latest))
+                return result;
+
+            if (latest > NormalizeVersion(currentVersion))
+            {
+                var fallbackUrl = "https://github.com/" + repo + "/releases/latest";
+                result.UpdateAvailable = true;
+                result.LatestVersion = tag;
+                result.ReleaseUrl = IsSafeReleaseUrl(dto.HtmlUrl) ? dto.HtmlUrl.Trim() : fallbackUrl;
+            }
+
+            return result;
+        }
+
+        public static bool IsSafeReleaseUrl(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url))
+                return false;
+
+            if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri))
+                return false;
+
+            if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            return string.Equals(uri.Host, "github.com", StringComparison.OrdinalIgnoreCase)
+                || uri.Host.EndsWith(".github.com", StringComparison.OrdinalIgnoreCase);
         }
 
         public static bool TryParseVersion(string raw, out Version version)

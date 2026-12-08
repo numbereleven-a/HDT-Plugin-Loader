@@ -91,6 +91,38 @@ namespace HdtPluginLoader.Tests
         }
 
         [Fact]
+        public void Rewriter_IsolatesUnrewrittenAssemblyWhenLocalCompanionRequiresRewrite()
+        {
+            var pluginDir = Path.Combine(_tempRoot, "companion-case");
+            var cacheDir = Path.Combine(_tempRoot, "cache-companion");
+            Directory.CreateDirectory(pluginDir);
+
+            var companionDll = Path.Combine(pluginDir, "CompanionBase.dll");
+            CreateSyntheticLegacyPlugin(companionDll);
+
+            var wrapperDll = Path.Combine(pluginDir, "WrapperPlugin.dll");
+            var wrapperName = new AssemblyNameDefinition("WrapperPlugin", new Version(1, 0, 0, 0));
+            using (var asm = AssemblyDefinition.CreateAssembly(wrapperName, "WrapperPlugin.dll", ModuleKind.Dll))
+            {
+                var mod = asm.MainModule;
+                var compRef = new AssemblyNameReference("CompanionBase", new Version(1, 0, 0, 0));
+                mod.AssemblyReferences.Add(compRef);
+                var baseRef = new TypeReference("Synthetic", "LegacyTestPlugin", mod, compRef);
+                var derived = new TypeDefinition("Wrapper", "Derived", TypeAttributes.Public | TypeAttributes.Class, baseRef);
+                mod.Types.Add(derived);
+                asm.Write(wrapperDll);
+            }
+
+            var rewriter = new PluginAssemblyRewriter(cacheDir);
+            var outcome = rewriter.PrepareForLoad(wrapperDll);
+
+            Assert.False(outcome.WasRewritten);
+            Assert.NotEqual(wrapperDll, outcome.LoadPath);
+            Assert.StartsWith(cacheDir, outcome.LoadPath, StringComparison.OrdinalIgnoreCase);
+            Assert.True(File.Exists(outcome.LoadPath));
+        }
+
+        [Fact]
         public void Rewriter_HandlesNonManagedDllGracefully()
         {
             var fakeNative = Path.Combine(_tempRoot, "native.dll");

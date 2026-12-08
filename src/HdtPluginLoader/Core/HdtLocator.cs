@@ -40,7 +40,7 @@ namespace HdtPluginLoader.Core
             var info = new HdtInstallationInfo();
 
             var processName = GetTargetProcessName(customExePath);
-            var running = FindRunningHdtProcess(processName);
+            var running = FindRunningHdtProcess(processName, customExePath);
             if (running != null)
             {
                 try
@@ -199,24 +199,158 @@ namespace HdtPluginLoader.Core
             }
         }
 
-        public static Process FindRunningHdtProcess(string processName = "HearthstoneDeckTracker")
+        public static Process FindRunningHdtProcess(string processName = "HearthstoneDeckTracker", string preferredExePath = null, int? excludePid = null)
         {
             var name = string.IsNullOrWhiteSpace(processName) ? "HearthstoneDeckTracker" : processName;
+            var normalizedPreferred = string.IsNullOrWhiteSpace(preferredExePath)
+                ? null
+                : TryGetFullPath(preferredExePath);
+
             var procs = Process.GetProcessesByName(name);
             Process selected = null;
+            var selectedScore = -1;
+
             for (var i = 0; i < procs.Length; i++)
             {
                 var p = procs[i];
-                if (selected == null)
+                if (excludePid.HasValue && p.Id == excludePid.Value)
                 {
+                    p.Dispose();
+                    continue;
+                }
+
+                var score = ScoreRunningProcess(p, normalizedPreferred);
+                if (score < 0)
+                {
+                    p.Dispose();
+                    continue;
+                }
+
+                if (selected == null || score > selectedScore)
+                {
+                    selected?.Dispose();
                     selected = p;
+                    selectedScore = score;
                 }
                 else
                 {
                     p.Dispose();
                 }
             }
+
             return selected;
+        }
+
+        public static string[] GetExpectedUpdaterPaths(string hdtExePath)
+        {
+            var results = new List<string>(2);
+            if (string.IsNullOrWhiteSpace(hdtExePath))
+                return Array.Empty<string>();
+
+            try
+            {
+                var exeDir = Path.GetDirectoryName(Path.GetFullPath(hdtExePath.Trim()));
+                if (!string.IsNullOrEmpty(exeDir))
+                {
+                    results.Add(Path.Combine(exeDir, "Update.exe"));
+                    var parentDir = Path.GetDirectoryName(exeDir);
+                    if (!string.IsNullOrEmpty(parentDir))
+                        results.Add(Path.Combine(parentDir, "Update.exe"));
+                }
+            }
+            catch
+            {
+                // Ignore invalid path syntax.
+            }
+
+            return results.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+
+        public static bool IsHdtUpdaterRunning(string hdtExePath)
+        {
+            var expected = GetExpectedUpdaterPaths(hdtExePath);
+            if (expected.Length == 0)
+                return false;
+
+            var expectedSet = new HashSet<string>(expected, StringComparer.OrdinalIgnoreCase);
+            Process[] procs;
+            try
+            {
+                procs = Process.GetProcessesByName("Update");
+            }
+            catch
+            {
+                return false;
+            }
+
+            try
+            {
+                for (var i = 0; i < procs.Length; i++)
+                {
+                    var p = procs[i];
+                    try
+                    {
+                        if (p.HasExited)
+                            continue;
+                    }
+                    catch
+                    {
+                        // Continue probing path.
+                    }
+
+                    var procPath = TryGetProcessPath(p);
+                    if (!string.IsNullOrEmpty(procPath) && expectedSet.Contains(TryGetFullPath(procPath)))
+                        return true;
+                }
+            }
+            finally
+            {
+                for (var i = 0; i < procs.Length; i++)
+                    procs[i].Dispose();
+            }
+
+            return false;
+        }
+
+        private static int ScoreRunningProcess(Process proc, string normalizedPreferredExePath)
+        {
+            try
+            {
+                if (proc.HasExited)
+                    return -1;
+            }
+            catch
+            {
+                // Access denied on HasExited (e.g. elevated process) still means the process is running.
+            }
+
+            var score = 0;
+            if (IsLoaderAttached(proc.Id))
+                score += 2;
+
+            if (!string.IsNullOrEmpty(normalizedPreferredExePath))
+            {
+                var runningPath = TryGetProcessPath(proc);
+                if (!string.IsNullOrEmpty(runningPath)
+                    && string.Equals(TryGetFullPath(runningPath), normalizedPreferredExePath, StringComparison.OrdinalIgnoreCase))
+                {
+                    score += 1;
+                }
+            }
+
+            return score;
+        }
+
+        private static string TryGetFullPath(string path)
+        {
+            try
+            {
+                return Path.GetFullPath(path.Trim());
+            }
+            catch
+            {
+                return path;
+            }
         }
 
         public static string GetDefaultPluginsDirectory()

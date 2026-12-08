@@ -83,7 +83,18 @@ namespace HdtPluginLoader.Core
             return true;
         }
 
+        ~LaunchedProcess()
+        {
+            Dispose(disposing: false);
+        }
+
         public void Dispose()
+        {
+            Dispose(disposing: true);
+            GC.SuppressFinalize(this);
+        }
+
+        private void Dispose(bool disposing)
         {
             if (_processHandle != IntPtr.Zero)
             {
@@ -91,7 +102,7 @@ namespace HdtPluginLoader.Core
                 _processHandle = IntPtr.Zero;
             }
 
-            if (_managedProcess != null)
+            if (disposing && _managedProcess != null)
             {
                 _managedProcess.Dispose();
                 _managedProcess = null;
@@ -104,10 +115,12 @@ namespace HdtPluginLoader.Core
         public const string BootstrapFileName = "HdtPluginBootstrap.dll";
         public const string HostFileName = "HdtPluginHost.dll";
         public const string ShimFileName = "HdtPluginApiShim.dll";
+        public const string HarmonyFileName = "0Harmony.dll";
+        public const string CecilFileName = "Mono.Cecil.dll";
 
         public static string[] CheckRequiredLoaderFiles(string loaderDir)
         {
-            var required = new[] { BootstrapFileName, HostFileName, ShimFileName };
+            var required = new[] { BootstrapFileName, HostFileName, ShimFileName, HarmonyFileName, CecilFileName };
             return required
                 .Where(f => !File.Exists(Path.Combine(loaderDir, f)))
                 .ToArray();
@@ -200,7 +213,7 @@ namespace HdtPluginLoader.Core
             }
         }
 
-        public static ProcessStartInfo BuildHdtStartInfo(string hdtExePath, string loaderDir, string arguments = null)
+        public static ProcessStartInfo BuildHdtStartInfo(string hdtExePath, string loaderDir, string arguments = null, bool skipHdtUpdate = false)
         {
             var hdtDir = Path.GetDirectoryName(hdtExePath) ?? string.Empty;
             var psi = new ProcessStartInfo
@@ -214,6 +227,8 @@ namespace HdtPluginLoader.Core
             psi.EnvironmentVariables[PluginAppDomainManager.EnvAppDomainAsm] = PluginAppDomainManager.BootstrapAssemblyName;
             psi.EnvironmentVariables[PluginAppDomainManager.EnvAppDomainType] = PluginAppDomainManager.BootstrapTypeName;
             psi.EnvironmentVariables[PluginAppDomainManager.EnvLoaderDir] = Path.GetFullPath(loaderDir);
+            if (skipHdtUpdate)
+                psi.EnvironmentVariables[PluginAppDomainManager.EnvSkipHdtUpdate] = "1";
 
             return psi;
         }
@@ -325,6 +340,9 @@ namespace HdtPluginLoader.Core
                 if (!string.IsNullOrEmpty(k) && v != null)
                     entries.Add(new KeyValuePair<string, string>(k, v));
             }
+
+            if (entries.Count == 0)
+                return Encoding.Unicode.GetBytes("\0\0");
 
             entries.Sort((a, b) => string.Compare(a.Key, b.Key, StringComparison.OrdinalIgnoreCase));
 

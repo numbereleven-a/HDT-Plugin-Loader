@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.0.1",
+    [string]$Version = "1.1.0",
     [string]$OutputSubDir = ""
 )
 
@@ -54,24 +54,26 @@ try {
         }
     }
 
-    $stagedExe = Join-Path $stageDir "HDT-Plugin-Loader.exe"
-    $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($stagedExe)
-    $asmVer = [System.Reflection.AssemblyName]::GetAssemblyName($stagedExe).Version
-    $expectedVer = [Version]::new(([Version]$Version).Major, ([Version]$Version).Minor, [Math]::Max(0, ([Version]$Version).Build), 0)
-    if ($vi.ProductVersion -ne $Version) {
-        throw "ProductVersion mismatch in HDT-Plugin-Loader.exe: expected '$Version', actual '$($vi.ProductVersion)'."
-    }
-    if ($vi.FileVersion -ne $expectedVer.ToString()) {
-        throw "FileVersion mismatch in HDT-Plugin-Loader.exe: expected '$expectedVer', actual '$($vi.FileVersion)'."
-    }
-    if ($asmVer -ne $expectedVer) {
-        throw "AssemblyVersion mismatch in HDT-Plugin-Loader.exe: expected '$expectedVer', actual '$asmVer'."
-    }
-    Write-Host "Version verified: ProductVersion=$($vi.ProductVersion), FileVersion=$($vi.FileVersion), AssemblyVersion=$asmVer"
-
-    # Verify our own binaries contain no local workspace/user paths
     $ownBinaries = @("HDT-Plugin-Loader.exe", "HdtPluginBootstrap.dll", "HdtPluginHost.dll", "HdtPluginApiShim.dll")
-    $localPathRegex = [regex]'[A-Za-z]:\\(Users|Temp)\\'
+    $expectedVer = [Version]::new(([Version]$Version).Major, ([Version]$Version).Minor, [Math]::Max(0, ([Version]$Version).Build), 0)
+    foreach ($binName in $ownBinaries) {
+        $binPath = Join-Path $stageDir $binName
+        $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($binPath)
+        $asmVer = [System.Reflection.AssemblyName]::GetAssemblyName($binPath).Version
+        if ($vi.ProductVersion -ne $Version) {
+            throw "ProductVersion mismatch in ${binName}: expected '$Version', actual '$($vi.ProductVersion)'."
+        }
+        if ($vi.FileVersion -ne $expectedVer.ToString()) {
+            throw "FileVersion mismatch in ${binName}: expected '$expectedVer', actual '$($vi.FileVersion)'."
+        }
+        if ($asmVer -ne $expectedVer) {
+            throw "AssemblyVersion mismatch in ${binName}: expected '$expectedVer', actual '$asmVer'."
+        }
+    }
+    Write-Host "Version verified across all 4 own binaries: ProductVersion=$Version, FileVersion=$expectedVer, AssemblyVersion=$expectedVer"
+
+    # Verify our own binaries contain no local workspace/user paths (case-insensitive, both slash styles)
+    $localPathRegex = [regex]'(?i)[A-Za-z]:[\\/](Users|Temp)[\\/]'
     foreach ($binName in $ownBinaries) {
         $bytes = [System.IO.File]::ReadAllBytes((Join-Path $stageDir $binName))
         $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)

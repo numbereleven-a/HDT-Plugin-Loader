@@ -15,7 +15,6 @@ namespace HdtPluginLoader.UI
     {
         private readonly LauncherSettings _settings;
         private readonly HdtLauncherService _launcher;
-        private readonly string _initialBanner;
 
         private TextBlock _hdtStatusText;
         private TextBlock _hdtPathText;
@@ -27,26 +26,33 @@ namespace HdtPluginLoader.UI
         private Button _managePluginsButton;
         private CheckBox _autostartCheck;
         private CheckBox _autoRestartCheck;
+        private CheckBox _checkHdtUpdatesOnLaunchCheck;
+        private CheckBox _autoReattachUpdateCheck;
         private ComboBox _langCombo;
         private bool _updatingUi;
+        private bool _launchInProgress;
+        private bool _isClosed;
         private string _updateUrl;
 
         public LauncherWindow(LauncherSettings settings, HdtLauncherService launcher, string initialBanner = null)
         {
             _settings = settings ?? new LauncherSettings();
             _launcher = launcher ?? new HdtLauncherService();
-            _initialBanner = initialBanner;
 
             Width = 580;
-            Height = 490;
+            Height = 545;
             MinWidth = 520;
-            MinHeight = 440;
+            MinHeight = 490;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             Background = new SolidColorBrush(Color.FromRgb(0x1E, 0x22, 0x2B));
             Foreground = new SolidColorBrush(Color.FromRgb(0xEC, 0xF0, 0xF5));
             TryApplyWindowIcon();
 
+            Closed += (_, __) => _isClosed = true;
+
             BuildLayout();
+            if (!string.IsNullOrWhiteSpace(initialBanner))
+                ShowBanner(initialBanner, isError: true);
             RefreshStatus();
 
             if (_settings.CheckForUpdates)
@@ -129,9 +135,6 @@ namespace HdtPluginLoader.UI
             };
             Grid.SetRow(_bannerBorder, 1);
             root.Children.Add(_bannerBorder);
-
-            if (!string.IsNullOrWhiteSpace(_initialBanner))
-                ShowBanner(_initialBanner, isError: true);
 
             // Status Card
             var statusCard = new Border
@@ -225,11 +228,35 @@ namespace HdtPluginLoader.UI
                     "Автоматически перезапускать HDT, если он уже открыт без плагинов",
                     "Automatically restart HDT if already running without plugins"),
                 Foreground = Brushes.White,
-                Margin = new Thickness(0, 4, 0, 6)
+                Margin = new Thickness(0, 4, 0, 4)
             };
             _autoRestartCheck.Checked += OnAutoRestartToggled;
             _autoRestartCheck.Unchecked += OnAutoRestartToggled;
             optionsStack.Children.Add(_autoRestartCheck);
+
+            _checkHdtUpdatesOnLaunchCheck = new CheckBox
+            {
+                Content = AppLocalization.T(
+                    "Проверять обновления HDT перед запуском и предлагать обновиться",
+                    "Check for HDT updates before launching and prompt to update"),
+                Foreground = Brushes.White,
+                Margin = new Thickness(0, 4, 0, 4)
+            };
+            _checkHdtUpdatesOnLaunchCheck.Checked += OnCheckHdtUpdatesOnLaunchToggled;
+            _checkHdtUpdatesOnLaunchCheck.Unchecked += OnCheckHdtUpdatesOnLaunchToggled;
+            optionsStack.Children.Add(_checkHdtUpdatesOnLaunchCheck);
+
+            _autoReattachUpdateCheck = new CheckBox
+            {
+                Content = AppLocalization.T(
+                    "Автоматически переподключать плагины после автообновления HDT",
+                    "Automatically re-attach plugins after HDT auto-updates"),
+                Foreground = Brushes.White,
+                Margin = new Thickness(0, 4, 0, 6)
+            };
+            _autoReattachUpdateCheck.Checked += OnAutoReattachUpdateToggled;
+            _autoReattachUpdateCheck.Unchecked += OnAutoReattachUpdateToggled;
+            optionsStack.Children.Add(_autoReattachUpdateCheck);
 
             optionsStack.Children.Add(new TextBlock
             {
@@ -328,6 +355,8 @@ namespace HdtPluginLoader.UI
                     : Visibility.Collapsed;
 
                 _autoRestartCheck.IsChecked = _settings.AutoRestartIfRunningWithoutLoader;
+                _checkHdtUpdatesOnLaunchCheck.IsChecked = _settings.CheckHdtUpdatesOnLaunch;
+                _autoReattachUpdateCheck.IsChecked = _settings.AutoReattachAfterHdtUpdate;
             }
             finally
             {
@@ -335,20 +364,50 @@ namespace HdtPluginLoader.UI
             }
         }
 
-        private void OnLaunchClick(object sender, RoutedEventArgs e)
+        private async void OnLaunchClick(object sender, RoutedEventArgs e)
         {
-            var res = _launcher.Launch(_settings, allowRestartWithoutPrompt: true);
-            if (res.Status == LaunchStatus.Launched || res.Status == LaunchStatus.AlreadyRunningWithLoader)
+            if (_launchInProgress)
+                return;
+
+            _launchInProgress = true;
+            _primaryLaunchButton.IsEnabled = false;
+            _managePluginsButton.IsEnabled = false;
+            try
             {
-                ShowBanner(
-                    AppLocalization.T("HDT запущен с поддержкой плагинов.", "HDT is running with plugin support."),
-                    isError: false);
-                RefreshStatus();
+                var res = await Task.Run(() => _launcher.Launch(_settings, allowRestartWithoutPrompt: true));
+                if (_isClosed)
+                    return;
+
+                if (res.Status == LaunchStatus.AlreadyRunningWithLoader
+                    || (res.Status == LaunchStatus.Launched && res.LoaderConfirmed))
+                {
+                    ShowBanner(
+                        AppLocalization.T("HDT запущен с поддержкой плагинов.", "HDT is running with plugin support."),
+                        isError: false);
+                }
+                else if (res.Status == LaunchStatus.Launched)
+                {
+                    ShowBanner(
+                        AppLocalization.T(
+                            "HDT запущен, но подключение загрузчика не подтверждено за отведённое время. Нажмите «Обновить статус».",
+                            "HDT started, but loader attachment was not confirmed in time. Click Refresh to check status."),
+                        isError: true);
+                }
+                else
+                {
+                    ShowBanner(res.Message, isError: true);
+                }
             }
-            else
+            catch (Exception ex)
             {
-                ShowBanner(res.Message, isError: true);
-                RefreshStatus();
+                if (!_isClosed)
+                    ShowBanner(ex.Message, isError: true);
+            }
+            finally
+            {
+                _launchInProgress = false;
+                if (!_isClosed)
+                    RefreshStatus();
             }
         }
 
@@ -381,8 +440,7 @@ namespace HdtPluginLoader.UI
             try
             {
                 var exe = Assembly.GetExecutingAssembly().Location;
-                var hdt = HdtLocator.Inspect(_settings.CustomHdtExePath);
-                var path = SystemIntegration.CreateDesktopShortcut(exe, hdt.Found ? hdt.ExePath : null);
+                var path = SystemIntegration.CreateDesktopShortcut(exe);
                 ShowBanner(
                     AppLocalization.T("Ярлык создан: ", "Shortcut created: ") + path,
                     isError: false);
@@ -403,7 +461,7 @@ namespace HdtPluginLoader.UI
             if (dlg.ShowDialog(this) == true)
             {
                 _settings.CustomHdtExePath = dlg.FileName;
-                _settings.Save();
+                SaveSettingsSafe();
                 RefreshStatus();
             }
         }
@@ -432,7 +490,25 @@ namespace HdtPluginLoader.UI
                 return;
 
             _settings.AutoRestartIfRunningWithoutLoader = _autoRestartCheck.IsChecked == true;
-            _settings.Save();
+            SaveSettingsSafe();
+        }
+
+        private void OnCheckHdtUpdatesOnLaunchToggled(object sender, RoutedEventArgs e)
+        {
+            if (_updatingUi)
+                return;
+
+            _settings.CheckHdtUpdatesOnLaunch = _checkHdtUpdatesOnLaunchCheck.IsChecked == true;
+            SaveSettingsSafe();
+        }
+
+        private void OnAutoReattachUpdateToggled(object sender, RoutedEventArgs e)
+        {
+            if (_updatingUi)
+                return;
+
+            _settings.AutoReattachAfterHdtUpdate = _autoReattachUpdateCheck.IsChecked == true;
+            SaveSettingsSafe();
         }
 
         private void OnLanguageChanged(object sender, SelectionChangedEventArgs e)
@@ -446,11 +522,25 @@ namespace HdtPluginLoader.UI
                 if (!string.Equals(_settings.Language, lang, StringComparison.OrdinalIgnoreCase))
                 {
                     _settings.Language = lang;
-                    _settings.Save();
+                    SaveSettingsSafe();
                     AppLocalization.ApplyLanguage(lang);
                     BuildLayout();
                     RefreshStatus();
                 }
+            }
+        }
+
+        private void SaveSettingsSafe()
+        {
+            try
+            {
+                _settings.Save();
+            }
+            catch (Exception ex)
+            {
+                ShowBanner(
+                    AppLocalization.T("Не удалось сохранить настройки: ", "Failed to save settings: ") + ex.Message,
+                    isError: true);
             }
         }
 
@@ -487,25 +577,35 @@ namespace HdtPluginLoader.UI
 
         private async Task CheckUpdatesAsync()
         {
-            var ver = GetCurrentAppVersion();
-            var check = await UpdateChecker.CheckLatestAsync(ver);
-            if (check.UpdateAvailable)
+            try
             {
-                Dispatcher.Invoke(() =>
+                var ver = GetCurrentAppVersion();
+                var check = await UpdateChecker.CheckLatestAsync(ver).ConfigureAwait(false);
+                if (!check.UpdateAvailable || _isClosed)
+                    return;
+
+                await Dispatcher.InvokeAsync(() =>
                 {
-                    _updateUrl = check.ReleaseUrl;
+                    if (_isClosed)
+                        return;
+
                     ShowBanner(
                         AppLocalization.T(
                             "Доступна новая версия HDT-Plugin-Loader (" + check.LatestVersion + ") — нажмите здесь, чтобы открыть релиз.",
                             "A new version of HDT-Plugin-Loader (" + check.LatestVersion + ") is available — click here to open releases."),
                         isError: false,
-                        clickable: true);
+                        clickUrl: check.ReleaseUrl);
                 });
+            }
+            catch
+            {
+                // Ignore update check or dispatcher teardown errors.
             }
         }
 
-        private void ShowBanner(string message, bool isError, bool clickable = false)
+        private void ShowBanner(string message, bool isError, string clickUrl = null)
         {
+            _updateUrl = clickUrl;
             _bannerText.Text = message;
             _bannerBorder.Background = new SolidColorBrush(isError
                 ? Color.FromRgb(0x3A, 0x26, 0x28)
@@ -513,7 +613,7 @@ namespace HdtPluginLoader.UI
             _bannerBorder.BorderBrush = new SolidColorBrush(isError
                 ? Color.FromRgb(0xC9, 0x51, 0x5A)
                 : Color.FromRgb(0x47, 0xB8, 0x7A));
-            _bannerBorder.Cursor = clickable ? System.Windows.Input.Cursors.Hand : System.Windows.Input.Cursors.Arrow;
+            _bannerBorder.Cursor = !string.IsNullOrEmpty(clickUrl) ? System.Windows.Input.Cursors.Hand : System.Windows.Input.Cursors.Arrow;
             _bannerBorder.Visibility = Visibility.Visible;
         }
 
@@ -604,7 +704,11 @@ namespace HdtPluginLoader.UI
         {
             try
             {
-                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
+                    || !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                    return;
+
+                Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
             }
             catch
             {

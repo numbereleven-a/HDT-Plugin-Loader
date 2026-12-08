@@ -36,13 +36,16 @@ namespace HdtPluginLoader.Tests
             Environment.SetEnvironmentVariable(PluginAppDomainManager.EnvAppDomainAsm, "HdtPluginBootstrap");
             Environment.SetEnvironmentVariable(PluginAppDomainManager.EnvAppDomainType, "HdtPluginBootstrap.PluginAppDomainManager");
             Environment.SetEnvironmentVariable(PluginAppDomainManager.EnvLoaderDir, expectedDir);
+            Environment.SetEnvironmentVariable(PluginAppDomainManager.EnvSkipHdtUpdate, "1");
 
-            var readDir = PluginAppDomainManager.ReadAndClearStartupEnvironment();
+            var readDir = PluginAppDomainManager.ReadAndClearStartupEnvironment(out var skipUpdate);
 
             Assert.Equal(expectedDir, readDir);
+            Assert.True(skipUpdate);
             Assert.Null(Environment.GetEnvironmentVariable(PluginAppDomainManager.EnvAppDomainAsm));
             Assert.Null(Environment.GetEnvironmentVariable(PluginAppDomainManager.EnvAppDomainType));
             Assert.Null(Environment.GetEnvironmentVariable(PluginAppDomainManager.EnvLoaderDir));
+            Assert.Null(Environment.GetEnvironmentVariable(PluginAppDomainManager.EnvSkipHdtUpdate));
         }
 
         [Fact]
@@ -124,6 +127,7 @@ namespace HdtPluginLoader.Tests
         [InlineData(new[] { "/ui" }, LauncherAction.ShowSettings)]
         [InlineData(new[] { "--restart" }, LauncherAction.RestartWithPlugins)]
         [InlineData(new[] { "--manage" }, LauncherAction.ManagePlugins)]
+        [InlineData(new[] { "--wait-update" }, LauncherAction.WaitForHdtUpdate)]
         [InlineData(new[] { "--uninstall" }, LauncherAction.Uninstall)]
         public void LauncherCli_ParsesExpectedAction(string[] args, LauncherAction expected)
         {
@@ -131,12 +135,46 @@ namespace HdtPluginLoader.Tests
         }
 
         [Fact]
-        public void UpdateChecker_ParsesReleaseTags()
+        public void LauncherCli_ParsesWaitUpdateOptionsAndUpdaterPaths()
+        {
+            var exePath = Path.Combine(_tempRoot, "HDT", "current", "HearthstoneDeckTracker.exe");
+            var opts = LauncherCli.ParseOptions(new[] { "--wait-update", "--old-pid", "4321", "--hdt-exe", exePath });
+
+            Assert.Equal(LauncherAction.WaitForHdtUpdate, opts.Action);
+            Assert.Equal(4321, opts.OldPid);
+            Assert.Equal(exePath, opts.HdtExePath);
+
+            var updaterPaths = HdtLocator.GetExpectedUpdaterPaths(exePath);
+            Assert.Contains(Path.Combine(_tempRoot, "HDT", "Update.exe"), updaterPaths, StringComparer.OrdinalIgnoreCase);
+            Assert.Contains(Path.Combine(_tempRoot, "HDT", "current", "Update.exe"), updaterPaths, StringComparer.OrdinalIgnoreCase);
+        }
+
+        [Fact]
+        public void UpdateChecker_ParsesReleaseTagsAndValidatesReleaseJson()
         {
             Assert.True(UpdateChecker.TryParseVersion("v1.2.3", out var v1));
             Assert.True(UpdateChecker.TryParseVersion("1.3.0", out var v2));
             Assert.True(v2 > v1);
             Assert.False(UpdateChecker.TryParseVersion("invalid", out _));
+
+            // Nested author.html_url appears before top-level html_url -> must select top-level release URL.
+            const string json =
+                "{\"author\":{\"html_url\":\"https://github.com/author\"}," +
+                "\"tag_name\":\"v1.2.0\"," +
+                "\"html_url\":\"https://github.com/numbereleven-a/HDT-Plugin-Loader/releases/tag/v1.2.0\"}";
+            var parsed = UpdateChecker.ParseLatestReleaseJson(json, new Version(1, 0, 2));
+            Assert.True(parsed.UpdateAvailable);
+            Assert.Equal("v1.2.0", parsed.LatestVersion);
+            Assert.Equal("https://github.com/numbereleven-a/HDT-Plugin-Loader/releases/tag/v1.2.0", parsed.ReleaseUrl);
+
+            // Unsafe non-GitHub / non-HTTPS release URL falls back safely.
+            const string unsafeJson = "{\"tag_name\":\"v1.3.0\",\"html_url\":\"javascript:alert(1)\"}";
+            var safeFallback = UpdateChecker.ParseLatestReleaseJson(unsafeJson, new Version(1, 0, 2));
+            Assert.True(safeFallback.UpdateAvailable);
+            Assert.Equal("https://github.com/numbereleven-a/HDT-Plugin-Loader/releases/latest", safeFallback.ReleaseUrl);
+            Assert.False(UpdateChecker.IsSafeReleaseUrl("http://github.com/foo/bar"));
+            Assert.False(UpdateChecker.IsSafeReleaseUrl("https://evil.example/releases"));
+            Assert.True(UpdateChecker.IsSafeReleaseUrl("https://github.com/numbereleven-a/HDT-Plugin-Loader/releases/latest"));
         }
 
         [Fact]
@@ -151,6 +189,55 @@ namespace HdtPluginLoader.Tests
         }
 
         [Fact]
+        public async System.Threading.Tasks.Task HdtUpdateService_ParsesFeedReadsSqVersionAndDetectsLocalPendingPackage()
+        {
+            const string feedJson =
+                "{\"Assets\":[" +
+                "{\"PackageId\":\"HearthstoneDeckTracker\",\"Version\":\"1.61.14\",\"Type\":\"Delta\",\"FileName\":\"HearthstoneDeckTracker-1.61.14-delta.nupkg\",\"SHA256\":\"AAA\",\"Size\":100}," +
+                "{\"PackageId\":\"HearthstoneDeckTracker\",\"Version\":\"1.61.14\",\"Type\":\"Full\",\"FileName\":\"HearthstoneDeckTracker-1.61.14-full.nupkg\",\"SHA256\":\"BBB\",\"Size\":200}," +
+                "{\"PackageId\":\"HearthstoneDeckTracker\",\"Version\":\"1.61.13\",\"Type\":\"Full\",\"FileName\":\"HearthstoneDeckTracker-1.61.13-full.nupkg\",\"SHA256\":\"CCC\",\"Size\":190}" +
+                "]}";
+
+            var asset = HdtUpdateService.ParseLatestFullAssetFromFeed(feedJson, out var latestVer);
+            Assert.NotNull(asset);
+            Assert.Equal(new Version(1, 61, 14, 0), latestVer);
+            Assert.Equal("HearthstoneDeckTracker-1.61.14-full.nupkg", asset.FileName);
+            Assert.Equal(
+                "https://github.com/HearthSim/HDT-Releases/releases/download/v1.61.14/HearthstoneDeckTracker-1.61.14-full.nupkg",
+                HdtUpdateService.BuildAssetDownloadUrl(asset.Version, asset.FileName));
+
+            // Offline local check: sq.version=1.61.13 + packages\HearthstoneDeckTracker-1.61.14-full.nupkg
+            var hdtRoot = Path.Combine(_tempRoot, "VelopackHdt");
+            var currentDir = Path.Combine(hdtRoot, "current");
+            var packagesDir = Path.Combine(hdtRoot, "packages");
+            Directory.CreateDirectory(currentDir);
+            Directory.CreateDirectory(packagesDir);
+
+            var hdtExe = Path.Combine(currentDir, "HearthstoneDeckTracker.exe");
+            File.WriteAllBytes(hdtExe, new byte[] { 0x4D, 0x5A });
+            File.WriteAllBytes(Path.Combine(hdtRoot, "Update.exe"), new byte[] { 0x4D, 0x5A });
+            File.WriteAllText(
+                Path.Combine(currentDir, "sq.version"),
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?><package xmlns=\"http://schemas.microsoft.com/packaging/2010/07/nuspec.xsd\"><metadata><version>1.61.13</version></metadata></package>");
+            var localPkg = Path.Combine(packagesDir, "HearthstoneDeckTracker-1.61.14-full.nupkg");
+            File.WriteAllBytes(localPkg, new byte[] { 1, 2, 3, 4 });
+
+            var check = await HdtUpdateService.CheckForUpdateAsync(hdtExe, feedUrl: null);
+            Assert.True(check.UpdateAvailable);
+            Assert.Equal("1.61.13", check.InstalledVersionText);
+            Assert.Equal("1.61.14", check.LatestVersionText);
+            Assert.True(check.AlreadyDownloaded);
+            Assert.Equal(localPkg, check.LocalPackagePath);
+
+            // When sq.version matches local package, no update is reported.
+            File.WriteAllText(
+                Path.Combine(currentDir, "sq.version"),
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?><package><metadata><version>1.61.14</version></metadata></package>");
+            var upToDate = await HdtUpdateService.CheckForUpdateAsync(hdtExe, feedUrl: null);
+            Assert.False(upToDate.UpdateAvailable);
+        }
+
+        [Fact]
         public void LauncherSettings_RoundTripsJson()
         {
             var path = Path.Combine(_tempRoot, "settings.json");
@@ -158,6 +245,8 @@ namespace HdtPluginLoader.Tests
             {
                 CustomHdtExePath = @"C:\Example\HearthstoneDeckTracker.exe",
                 AutoRestartIfRunningWithoutLoader = true,
+                AutoReattachAfterHdtUpdate = false,
+                CheckHdtUpdatesOnLaunch = false,
                 CheckForUpdates = false,
                 Language = "ru"
             };
@@ -166,6 +255,8 @@ namespace HdtPluginLoader.Tests
             var loaded = LauncherSettings.Load(path);
             Assert.Equal(settings.CustomHdtExePath, loaded.CustomHdtExePath);
             Assert.True(loaded.AutoRestartIfRunningWithoutLoader);
+            Assert.False(loaded.AutoReattachAfterHdtUpdate);
+            Assert.False(loaded.CheckHdtUpdatesOnLaunch);
             Assert.False(loaded.CheckForUpdates);
             Assert.Equal("ru", loaded.Language);
         }

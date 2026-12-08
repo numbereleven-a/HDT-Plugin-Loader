@@ -47,7 +47,7 @@ namespace HdtPluginLoader.Core
 
         public string LoaderDirectory => _loaderDir;
 
-        public LaunchResult Launch(LauncherSettings settings, bool allowRestartWithoutPrompt, bool openManagerIfRunning = false)
+        public LaunchResult Launch(LauncherSettings settings, bool allowRestartWithoutPrompt, bool openManagerIfRunning = false, bool skipHdtUpdate = false)
         {
             var missing = BootstrapStager.CheckRequiredLoaderFiles(_loaderDir);
             if (missing.Length > 0)
@@ -139,7 +139,7 @@ namespace HdtPluginLoader.Core
 
             try
             {
-                var psi = BootstrapStager.BuildHdtStartInfo(hdt.ExePath, _loaderDir);
+                var psi = BootstrapStager.BuildHdtStartInfo(hdt.ExePath, _loaderDir, skipHdtUpdate: skipHdtUpdate);
                 using (var proc = BootstrapStager.StartDetachedProcess(psi))
                 {
                     if (proc == null)
@@ -257,6 +257,8 @@ namespace HdtPluginLoader.Core
                     }
 
                     // Fallback termination only if graceful close stalled.
+                    Exception lastKillError = null;
+                    var stillRunningPids = new System.Collections.Generic.List<int>();
                     foreach (var p in procs)
                     {
                         try
@@ -265,12 +267,33 @@ namespace HdtPluginLoader.Core
                             {
                                 p.Kill();
                                 p.WaitForExit(3000);
+                                if (!p.HasExited)
+                                    stillRunningPids.Add(p.Id);
                             }
                         }
-                        catch
+                        catch (Exception ex)
                         {
-                            // Ignore if already exited.
+                            try
+                            {
+                                if (!p.HasExited)
+                                {
+                                    lastKillError = ex;
+                                    stillRunningPids.Add(p.Id);
+                                }
+                            }
+                            catch
+                            {
+                                // Process exited or handle became inaccessible after exit.
+                            }
                         }
+                    }
+
+                    if (stillRunningPids.Count > 0)
+                    {
+                        error = lastKillError != null
+                            ? "Could not stop existing HDT process (PID " + string.Join(", ", stillRunningPids) + "): " + lastKillError.Message
+                            : "Existing HDT process (PID " + string.Join(", ", stillRunningPids) + ") did not exit in time.";
+                        return false;
                     }
                 }
                 finally

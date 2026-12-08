@@ -120,9 +120,7 @@ namespace HdtPluginHost.Events
 
                     // Additional standard HDT GameEvents (for broader plugin compatibility)
                     TryPatch(status, "OnPlayerHeroPower", FindMethod(gehType, "HandlePlayerHeroPower"), postfix: nameof(PostfixPlayerHeroPower));
-                    var oppHeroPower = FindMethod(gehType, "HandleOpponentHeroPower");
-                    if (oppHeroPower != null)
-                        TryPatch(status, "OnOpponentHeroPower", oppHeroPower, postfix: nameof(PostfixOpponentHeroPower));
+                    TryPatch(status, "OnOpponentHeroPower", FindMethod(gehType, "HandleOpponentHeroPower"), postfix: nameof(PostfixOpponentHeroPower));
                     TryPatch(status, "OnPlayerFatigue", FindMethod(gehType, "HandlePlayerFatigue"), postfix: nameof(PostfixPlayerFatigue));
                     TryPatch(status, "OnOpponentFatigue", FindMethod(gehType, "HandleOpponentFatigue"), postfix: nameof(PostfixOpponentFatigue));
                     TryPatch(status, "OnOpponentDraw", FindMethod(gehType, "HandleOpponentDraw"), postfix: nameof(PostfixOpponentDraw));
@@ -155,16 +153,10 @@ namespace HdtPluginHost.Events
                     // DeckManagerEvents (ActiveDeckChanged + SaveDeck / DeleteDeck)
                     TrySubscribeActiveDeckChanged(status, hdtAssembly);
                     var deckManagerType = hdtAssembly.GetType("Hearthstone_Deck_Tracker.DeckManager", throwOnError: false);
-                    var saveDeckCreate = FindStaticMethod(deckManagerType, "SaveDeck", parameterCount: 1);
-                    if (saveDeckCreate != null)
-                        TryPatch(status, "OnDeckCreated", saveDeckCreate, postfix: nameof(PostfixDeckCreated));
-                    var saveDeckUpdate = FindStaticMethod(deckManagerType, "SaveDeck", parameterCount: 3);
-                    if (saveDeckUpdate != null)
-                        TryPatch(status, "OnDeckUpdated", saveDeckUpdate, prefix: nameof(PrefixDeckUpdated), postfix: nameof(PostfixDeckUpdated), finalizer: nameof(FinalizerDeckUpdated));
+                    TryPatch(status, "OnDeckCreated", FindStaticMethod(deckManagerType, "SaveDeck", parameterCount: 1), postfix: nameof(PostfixDeckCreated));
+                    TryPatch(status, "OnDeckUpdated", FindStaticMethod(deckManagerType, "SaveDeck", parameterCount: 3), prefix: nameof(PrefixDeckUpdated), postfix: nameof(PostfixDeckUpdated), finalizer: nameof(FinalizerDeckUpdated));
                     var mainWindowType = hdtAssembly.GetType("Hearthstone_Deck_Tracker.Windows.MainWindow", throwOnError: false);
-                    var deleteDeck = FindMethod(mainWindowType, "DeleteDeck", parameterCount: 2);
-                    if (deleteDeck != null)
-                        TryPatch(status, "OnDeckDeleted", deleteDeck, postfix: nameof(PostfixDeckDeleted));
+                    TryPatch(status, "OnDeckDeleted", FindMethod(mainWindowType, "DeleteDeck", parameterCount: 2), postfix: nameof(PostfixDeckDeleted));
 
                     HostLogger.Info(string.Format(
                         "EventBridge installed: {0}/{1} hooks active{2}.",
@@ -504,21 +496,31 @@ namespace HdtPluginHost.Events
             ShimEventDispatcher.RaiseDeckCreated(__0);
         }
 
-        private static void PrefixDeckUpdated()
+        private static void PrefixDeckUpdated(out bool __state)
         {
             _saveDeckUpdateDepth++;
+            __state = true;
         }
 
-        private static void PostfixDeckUpdated(object __1)
+        private static void PostfixDeckUpdated(object __1, ref bool __state)
         {
+            if (__state && _saveDeckUpdateDepth > 0)
+            {
+                _saveDeckUpdateDepth--;
+                __state = false;
+            }
+
             if (__1 != null)
                 ShimEventDispatcher.RaiseDeckUpdated(__1);
         }
 
-        private static Exception FinalizerDeckUpdated(Exception __exception)
+        private static Exception FinalizerDeckUpdated(Exception __exception, ref bool __state)
         {
-            if (_saveDeckUpdateDepth > 0)
+            if (__state && _saveDeckUpdateDepth > 0)
+            {
                 _saveDeckUpdateDepth--;
+                __state = false;
+            }
             return __exception;
         }
 

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
@@ -9,6 +10,7 @@ namespace HdtPluginBootstrap
     public sealed class PluginAppDomainManager : AppDomainManager
     {
         public const string EnvLoaderDir = "HDT_PLUGIN_LOADER_DIR";
+        public const string EnvSkipHdtUpdate = "HDT_PLUGIN_LOADER_SKIP_HDT_UPDATE";
         public const string EnvAppDomainAsm = "APPDOMAIN_MANAGER_ASM";
         public const string EnvAppDomainType = "APPDOMAIN_MANAGER_TYPE";
         public const string BootstrapAssemblyName = "HdtPluginBootstrap";
@@ -19,7 +21,9 @@ namespace HdtPluginBootstrap
         private static int _started;
         private static string _loaderDir;
         private static Mutex _pidMutex;
-        private static int _resolvingAssembly;
+
+        [ThreadStatic]
+        private static HashSet<string> _resolvingAssemblies;
 
         public override void InitializeNewDomain(AppDomainSetup appDomainInfo)
         {
@@ -27,7 +31,7 @@ namespace HdtPluginBootstrap
 
             // Clear AppDomainManager variables immediately so child processes
             // (including Velopack Update.exe and post-update HDT restarts) never inherit them.
-            var loaderDir = ReadAndClearStartupEnvironment();
+            var loaderDir = ReadAndClearStartupEnvironment(out var skipHdtUpdate);
 
             if (string.IsNullOrWhiteSpace(loaderDir) || !Directory.Exists(loaderDir))
                 return;
@@ -40,7 +44,7 @@ namespace HdtPluginBootstrap
 
             AppDomain.CurrentDomain.AssemblyResolve += ResolveLoaderAssembly;
 
-            var thread = new Thread(() => StartHostSafe(loaderDir))
+            var thread = new Thread(() => StartHostSafe(loaderDir, skipHdtUpdate))
             {
                 IsBackground = true,
                 Name = "HdtPluginBootstrapInit"
@@ -50,10 +54,20 @@ namespace HdtPluginBootstrap
 
         public static string ReadAndClearStartupEnvironment()
         {
+            return ReadAndClearStartupEnvironment(out _);
+        }
+
+        public static string ReadAndClearStartupEnvironment(out bool skipHdtUpdate)
+        {
             var loaderDir = Environment.GetEnvironmentVariable(EnvLoaderDir);
+            var skipRaw = Environment.GetEnvironmentVariable(EnvSkipHdtUpdate);
+            skipHdtUpdate = string.Equals(skipRaw, "1", StringComparison.Ordinal)
+                || string.Equals(skipRaw, "true", StringComparison.OrdinalIgnoreCase);
+
             ClearEnvVarSafe(EnvAppDomainAsm);
             ClearEnvVarSafe(EnvAppDomainType);
             ClearEnvVarSafe(EnvLoaderDir);
+            ClearEnvVarSafe(EnvSkipHdtUpdate);
             return loaderDir;
         }
 
@@ -87,17 +101,25 @@ namespace HdtPluginBootstrap
             if (string.IsNullOrEmpty(_loaderDir))
                 return null;
 
-            if (Interlocked.CompareExchange(ref _resolvingAssembly, 1, 0) != 0)
-                return null;
-
+            string simpleName = null;
+            HashSet<string> inProgress = null;
+            var added = false;
             try
             {
-                var simpleName = new AssemblyName(args.Name).Name;
+                simpleName = new AssemblyName(args.Name).Name;
                 if (string.IsNullOrEmpty(simpleName))
                     return null;
 
                 // Never resolve a stub HearthstoneDeckTracker from loaderDir.
                 if (string.Equals(simpleName, "HearthstoneDeckTracker", StringComparison.OrdinalIgnoreCase))
+                    return null;
+
+                inProgress = _resolvingAssemblies;
+                if (inProgress == null)
+                    _resolvingAssemblies = inProgress = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                added = inProgress.Add(simpleName);
+                if (!added)
                     return null;
 
                 var candidate = Path.Combine(_loaderDir, simpleName + ".dll");
@@ -110,13 +132,14 @@ namespace HdtPluginBootstrap
             }
             finally
             {
-                Interlocked.Exchange(ref _resolvingAssembly, 0);
+                if (added && inProgress != null && simpleName != null)
+                    inProgress.Remove(simpleName);
             }
 
             return null;
         }
 
-        private static void StartHostSafe(string loaderDir)
+        private static void StartHostSafe(string loaderDir, bool skipHdtUpdate)
         {
             try
             {
@@ -129,10 +152,17 @@ namespace HdtPluginBootstrap
 
                 var hostAssembly = Assembly.LoadFrom(hostDll);
                 var entryType = hostAssembly.GetType("HdtPluginHost.HostEntry", throwOnError: false);
+                var startWithFlags = entryType?.GetMethod("Start", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(string), typeof(bool) }, null);
+                if (startWithFlags != null)
+                {
+                    startWithFlags.Invoke(null, new object[] { loaderDir, skipHdtUpdate });
+                    return;
+                }
+
                 var startMethod = entryType?.GetMethod("Start", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(string) }, null);
                 if (startMethod == null)
                 {
-                    LogFallback("HdtPluginHost.HostEntry.Start(string) not found.");
+                    LogFallback("HdtPluginHost.HostEntry.Start not found.");
                     return;
                 }
 

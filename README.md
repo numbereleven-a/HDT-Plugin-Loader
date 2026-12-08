@@ -13,7 +13,7 @@ It is intended for the Windows x64 version of HDT.
 - Built-in **Manage Plugins** window (live enable/disable, plugin settings button, rescan, log shortcut)
 - Restores legacy HDT APIs (`IPlugin`, `API.Core`, `API.GameEvents`, `PredamageInfo`, `ActionList`) via a runtime compatibility shim and cached assembly rewrite
 - No administrator privileges required and no background daemon left running
-- Survives HDT auto-updates (Velopack) automatically
+- Survives HDT auto-updates (Velopack) and automatically re-attaches plugins after HDT finishes updating (with an option to cancel or launch without waiting)
 - Never injects into or modifies `Hearthstone.exe`
 - Reads standard `%APPDATA%\HearthstoneDeckTracker\Plugins` (plus an optional `Plugins` folder next to `HDT-Plugin-Loader.exe`) and preserves existing plugin configs
 - Optional desktop shortcut, Windows startup integration, automatic restart when HDT is already open without plugins, and GitHub update check
@@ -67,6 +67,8 @@ Available loader settings:
 - Create a desktop shortcut (`HDT + Plugins`)
 - Start HDT with plugins at Windows startup *(tip: disable HDT's own "Start with Windows" setting so HDT does not start without plugins)*
 - Automatically restart HDT if it is already running without the loader
+- Check for HDT updates before launching and prompt to update (enabled by default; lets you update HDT via `Update.exe` and launch directly with plugins, or launch without updating)
+- Automatically re-attach plugins after HDT auto-updates (enabled by default; shows a cancellable progress window if Velopack `Update.exe` runs later during a session)
 - Select `HearthstoneDeckTracker.exe` manually if installed in a custom path
 - Interface language (`Auto` / `English` / `Русский`)
 - Clean up HDT integration (disables loader autostart and removes `HdtPluginBootstrap.dll`)
@@ -79,6 +81,7 @@ Available loader settings:
 | `--settings` / `--ui` | Open the Launcher Settings window |
 | `--restart` | Restart HDT with plugins without prompting |
 | `--manage` | Open the Manage Plugins window inside running HDT |
+| `--wait-update` | Wait for HDT's `Update.exe` to finish and re-attach plugins automatically |
 | `--uninstall` | Disable loader autostart and remove `HdtPluginBootstrap.dll` from HDT |
 
 ## Notes & Troubleshooting
@@ -86,7 +89,7 @@ Available loader settings:
 - Requires Windows x64 and 64-bit Hearthstone Deck Tracker (.NET Framework 4.7.2).
 - Compatible with `HDT-HS-Reconnector` (avoid enabling overlapping overlay features at the same time, such as `OpponentMemory` + built-in Last Opponent or `ShowPing` + built-in Ping).
 - Diagnostic logs are written to `%LOCALAPPDATA%\HDT-Plugin-Loader\logs\host.log` (also accessible via **Open Log** in `Manage Plugins...`).
-- After an automatic HDT update restarts HDT, simply launch `HDT-Plugin-Loader.exe` once to re-attach plugins.
+- Before launching HDT, the loader checks whether a newer HDT release is available and lets you either update HDT first (downloading/verifying SHA-256 and running Velopack `Update.exe`) and start directly with plugins, or launch without updating. If HDT updates later while already running, the loader automatically waits for `Update.exe` and re-attaches plugins (both options can be toggled in Loader Settings).
 
 ## Building from source
 
@@ -95,7 +98,7 @@ Requires the .NET SDK (HDT does not need to be installed to build or run unit te
 ```powershell
 dotnet build HDT-Plugin-Loader.sln -c Release
 dotnet test tests\HdtPluginLoader.Tests\HdtPluginLoader.Tests.csproj -c Release
-powershell -ExecutionPolicy Bypass -File scripts\Build-Release.ps1 -Version 1.0.0
+powershell -ExecutionPolicy Bypass -File scripts\Build-Release.ps1 -Version 1.1.0
 ```
 
 ## Download

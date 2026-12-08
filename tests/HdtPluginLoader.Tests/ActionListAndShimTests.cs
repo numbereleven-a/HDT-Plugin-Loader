@@ -9,6 +9,7 @@ using Xunit;
 
 namespace HdtPluginLoader.Tests
 {
+    [Collection(SharedRuntimeStateCollection.Name)]
     public sealed class ActionListAndShimTests : IDisposable
     {
         public ActionListAndShimTests()
@@ -24,6 +25,7 @@ namespace HdtPluginLoader.Tests
         private static void ResetShimState()
         {
             ShimRuntime.IsPluginAssemblyEnabled = null;
+            ShimRuntime.IsSubscriberEnabled = null;
             ShimRuntime.ErrorLogger = null;
             ShimRuntime.WarnLogger = null;
             GameEvents.OnGameStart.Clear();

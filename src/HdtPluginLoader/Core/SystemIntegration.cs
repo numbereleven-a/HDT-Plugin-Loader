@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Xml.Linq;
 using Microsoft.Win32;
 
@@ -83,7 +84,7 @@ namespace HdtPluginLoader.Core
             return false;
         }
 
-        public static string CreateDesktopShortcut(string loaderExePath, string hdtExePath = null, string shortcutName = "HDT + Plugins.lnk")
+        public static string CreateDesktopShortcut(string loaderExePath, string shortcutName = "HDT + Plugins.lnk")
         {
             var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
             var shortcutPath = Path.Combine(desktop, shortcutName);
@@ -92,13 +93,28 @@ namespace HdtPluginLoader.Core
             if (shellType == null)
                 throw new InvalidOperationException("WScript.Shell COM component is unavailable.");
 
-            dynamic shell = Activator.CreateInstance(shellType);
-            dynamic shortcut = shell.CreateShortcut(shortcutPath);
-            shortcut.TargetPath = Path.GetFullPath(loaderExePath);
-            shortcut.WorkingDirectory = Path.GetDirectoryName(Path.GetFullPath(loaderExePath)) ?? string.Empty;
-            shortcut.Description = "Launch Hearthstone Deck Tracker with plugins";
-            shortcut.IconLocation = Path.GetFullPath(loaderExePath) + ",0";
-            shortcut.Save();
+            object shellObj = null;
+            object shortcutObj = null;
+            try
+            {
+                shellObj = Activator.CreateInstance(shellType);
+                dynamic shell = shellObj;
+                shortcutObj = shell.CreateShortcut(shortcutPath);
+                dynamic shortcut = shortcutObj;
+                var fullExe = Path.GetFullPath(loaderExePath);
+                shortcut.TargetPath = fullExe;
+                shortcut.WorkingDirectory = Path.GetDirectoryName(fullExe) ?? string.Empty;
+                shortcut.Description = "Launch Hearthstone Deck Tracker with plugins";
+                shortcut.IconLocation = fullExe + ",0";
+                shortcut.Save();
+            }
+            finally
+            {
+                if (shortcutObj != null && Marshal.IsComObject(shortcutObj))
+                    Marshal.FinalReleaseComObject(shortcutObj);
+                if (shellObj != null && Marshal.IsComObject(shellObj))
+                    Marshal.FinalReleaseComObject(shellObj);
+            }
 
             return shortcutPath;
         }
