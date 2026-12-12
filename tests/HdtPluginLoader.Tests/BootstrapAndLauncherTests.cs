@@ -189,17 +189,18 @@ namespace HdtPluginLoader.Tests
         }
 
         [Fact]
-        public async System.Threading.Tasks.Task HdtUpdateService_ParsesFeedReadsSqVersionAndDetectsLocalPendingPackage()
+        public async System.Threading.Tasks.Task HdtUpdateService_ParsesFeedAndIgnoresUnverifiedLocalPackage()
         {
             const string feedJson =
                 "{\"Assets\":[" +
                 "{\"PackageId\":\"HearthstoneDeckTracker\",\"Version\":\"1.61.14\",\"Type\":\"Delta\",\"FileName\":\"HearthstoneDeckTracker-1.61.14-delta.nupkg\",\"SHA256\":\"AAA\",\"Size\":100}," +
-                "{\"PackageId\":\"HearthstoneDeckTracker\",\"Version\":\"1.61.14\",\"Type\":\"Full\",\"FileName\":\"HearthstoneDeckTracker-1.61.14-full.nupkg\",\"SHA256\":\"BBB\",\"Size\":200}," +
+                "{\"PackageId\":\"HearthstoneDeckTracker\",\"Version\":\"1.61.14\",\"Type\":\"Full\",\"FileName\":\"HearthstoneDeckTracker-1.61.14-full.nupkg\",\"SHA256\":\"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\",\"Size\":200}," +
                 "{\"PackageId\":\"HearthstoneDeckTracker\",\"Version\":\"1.61.13\",\"Type\":\"Full\",\"FileName\":\"HearthstoneDeckTracker-1.61.13-full.nupkg\",\"SHA256\":\"CCC\",\"Size\":190}" +
                 "]}";
 
             var asset = HdtUpdateService.ParseLatestFullAssetFromFeed(feedJson, out var latestVer);
             Assert.NotNull(asset);
+            Assert.Null(HdtUpdateService.ParseLatestFullAssetFromFeed(feedJson.Replace(asset.Sha256, ""), out _));
             Assert.Equal(new Version(1, 61, 14, 0), latestVer);
             Assert.Equal("HearthstoneDeckTracker-1.61.14-full.nupkg", asset.FileName);
             Assert.Equal(
@@ -223,18 +224,9 @@ namespace HdtPluginLoader.Tests
             File.WriteAllBytes(localPkg, new byte[] { 1, 2, 3, 4 });
 
             var check = await HdtUpdateService.CheckForUpdateAsync(hdtExe, feedUrl: null);
-            Assert.True(check.UpdateAvailable);
             Assert.Equal("1.61.13", check.InstalledVersionText);
-            Assert.Equal("1.61.14", check.LatestVersionText);
-            Assert.True(check.AlreadyDownloaded);
-            Assert.Equal(localPkg, check.LocalPackagePath);
-
-            // When sq.version matches local package, no update is reported.
-            File.WriteAllText(
-                Path.Combine(currentDir, "sq.version"),
-                "<?xml version=\"1.0\" encoding=\"utf-8\"?><package><metadata><version>1.61.14</version></metadata></package>");
-            var upToDate = await HdtUpdateService.CheckForUpdateAsync(hdtExe, feedUrl: null);
-            Assert.False(upToDate.UpdateAvailable);
+            Assert.False(check.UpdateAvailable);
+            Assert.False(check.AlreadyDownloaded);
         }
 
         [Fact]

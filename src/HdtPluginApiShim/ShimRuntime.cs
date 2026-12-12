@@ -14,6 +14,7 @@ namespace Hearthstone_Deck_Tracker.API
         public Type OwnerType { get; }
         public IPlugin PluginInstance { get; }
         public int LoadGeneration { get; }
+        internal System.Diagnostics.StackFrame SubscriptionSite { get; set; }
 
         public PluginSubscriberOwner(Assembly assembly, Type ownerType, IPlugin pluginInstance, int loadGeneration = 0)
         {

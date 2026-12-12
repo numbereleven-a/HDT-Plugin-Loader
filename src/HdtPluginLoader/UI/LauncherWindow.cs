@@ -5,7 +5,9 @@ using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using HdtPluginLoader.Core;
 using Microsoft.Win32;
 
@@ -277,6 +279,7 @@ namespace HdtPluginLoader.UI
             var uninstallBtn = CreateButton(
                 AppLocalization.T("Очистить интеграцию с HDT", "Clean Up HDT Integration"),
                 OnUninstallClick);
+            uninstallBtn.Margin = new Thickness(0);
             DockPanel.SetDock(uninstallBtn, Dock.Left);
             footer.Children.Add(uninstallBtn);
 
@@ -284,6 +287,32 @@ namespace HdtPluginLoader.UI
             closeBtn.Margin = new Thickness(0);
             DockPanel.SetDock(closeBtn, Dock.Right);
             footer.Children.Add(closeBtn);
+
+            var supportBtn = CreateButton(AppLocalization.T("Поддержать", "Donate"),
+                (_, __) => new SupportWindow { Owner = this, Icon = Icon }.ShowDialog());
+            supportBtn.Margin = new Thickness(0, 0, 8, 0);
+            DockPanel.SetDock(supportBtn, Dock.Right);
+            footer.Children.Add(supportBtn);
+
+            var github = new Hyperlink(new Run("GitHub"))
+            {
+                NavigateUri = new Uri("https://github.com/numbereleven-a/HDT-Plugin-Loader"),
+                Foreground = new SolidColorBrush(Color.FromRgb(0x9E, 0xC5, 0xFF)),
+                ToolTip = new Image
+                {
+                    Source = new BitmapImage(new Uri("pack://application:,,,/Assets/GitHub.png")),
+                    Width = 205,
+                    Height = 205
+                }
+            };
+            github.RequestNavigate += (_, e) => { OpenUrl(e.Uri.AbsoluteUri); e.Handled = true; };
+            var githubLink = new TextBlock(github)
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 16, 0)
+            };
+            DockPanel.SetDock(githubLink, Dock.Right);
+            footer.Children.Add(githubLink);
 
             Grid.SetRow(footer, 4);
             root.Children.Add(footer);
@@ -379,19 +408,11 @@ namespace HdtPluginLoader.UI
                     return;
 
                 if (res.Status == LaunchStatus.AlreadyRunningWithLoader
-                    || (res.Status == LaunchStatus.Launched && res.LoaderConfirmed))
+                    || res.Status == LaunchStatus.Launched)
                 {
                     ShowBanner(
                         AppLocalization.T("HDT запущен с поддержкой плагинов.", "HDT is running with plugin support."),
                         isError: false);
-                }
-                else if (res.Status == LaunchStatus.Launched)
-                {
-                    ShowBanner(
-                        AppLocalization.T(
-                            "HDT запущен, но подключение загрузчика не подтверждено за отведённое время. Нажмите «Обновить статус».",
-                            "HDT started, but loader attachment was not confirmed in time. Click Refresh to check status."),
-                        isError: true);
                 }
                 else
                 {
@@ -700,7 +721,7 @@ namespace HdtPluginLoader.UI
             return v == null ? "1.0.0" : v.Major + "." + v.Minor + "." + Math.Max(0, v.Build);
         }
 
-        private static void OpenUrl(string url)
+        internal static void OpenUrl(string url)
         {
             try
             {

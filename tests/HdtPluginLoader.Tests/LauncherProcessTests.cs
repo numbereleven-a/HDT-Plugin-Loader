@@ -256,6 +256,7 @@ class Program
                 try
                 {
                     Assert.True(HdtLocator.IsHdtUpdaterRunning(fakeHdtExe));
+                    Assert.Null(HdtLocator.FindRunningHdtProcess("Update", Path.Combine(currentDir, "Update.exe")));
                     Assert.True(HdtPluginHost.HostEntry.IsHdtUpdaterRunning(fakeHdtExe));
 
                     var service = new HdtLauncherService(loaderDir, attachTimeout: TimeSpan.FromSeconds(5));
@@ -351,12 +352,63 @@ class Program
 
                     Assert.Equal(UpdateWaitOutcome.SilentUpdateStaged, result.Outcome);
                     Assert.True(File.Exists(stagedBootstrap));
+
+                    File.Delete(Path.Combine(loaderDir, BootstrapStager.BootstrapFileName));
+                    var failed = await watcher.WaitAndReattachAsync(null, null, fakeHdtExe, false, false, null, default);
+                    Assert.Equal(UpdateWaitOutcome.Error, failed.Outcome);
+                    Assert.Contains(BootstrapStager.BootstrapFileName, failed.Message);
                 }
                 finally
                 {
                     if (updater != null)
                         TryKillProcess(updater.Id);
                 }
+            }
+        }
+
+        [Fact]
+        public async System.Threading.Tasks.Task UpdateWatcher_ReportsUnconfirmedAttach()
+        {
+            var exe = Path.Combine(_tempRoot, "FakeHdtNoAttach.exe");
+            CompileExe(exe, "class Fake { static void Main() { System.Threading.Thread.Sleep(3000); } }");
+            var service = new HdtLauncherService(PrepareFakeLoaderDir(), attachTimeout: TimeSpan.FromMilliseconds(150));
+            var watcher = new HdtUpdateWatcher(service, preRestartSettleDelay: TimeSpan.Zero);
+            var result = await watcher.WaitAndReattachAsync(null, null, exe, true, false, null, default);
+            try
+            {
+                Assert.Equal(UpdateWaitOutcome.Error, result.Outcome);
+                Assert.False(result.LaunchResult.LoaderConfirmed);
+                Assert.NotEmpty(result.Message);
+            }
+            finally
+            {
+                TryKillProcess(result.LaunchResult?.ProcessId ?? 0);
+            }
+        }
+
+        [Fact]
+        public async System.Threading.Tasks.Task UpdateWatcher_TimesOutWhenUpdaterStartsDuringRestartWait()
+        {
+            var exe = Path.Combine(_tempRoot, "FakeHdtDelayedUpdate.exe");
+            var updater = Path.Combine(_tempRoot, "Update.exe");
+            CompileExe(updater, "class Fake { static void Main() { System.Threading.Thread.Sleep(5000); } }");
+            var watcher = new HdtUpdateWatcher(new HdtLauncherService(_tempRoot),
+                updaterTimeout: TimeSpan.FromMilliseconds(250), pollInterval: TimeSpan.FromMilliseconds(50));
+            System.Diagnostics.Process process = null;
+            using (var cts = new System.Threading.CancellationTokenSource(3000))
+            try
+            {
+                var result = await watcher.WaitAndReattachAsync(null, null, exe, false, false, phase =>
+                {
+                    if (phase == UpdateWaitPhase.WaitingForHdtRestart && process == null)
+                        process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(updater) { UseShellExecute = false });
+                }, cts.Token);
+                Assert.Equal(UpdateWaitOutcome.TimedOut, result.Outcome);
+            }
+            finally
+            {
+                TryKillProcess(process?.Id ?? 0);
+                process?.Dispose();
             }
         }
 
@@ -446,8 +498,20 @@ class Program
 }");
 
             var check = await HdtUpdateService.CheckForUpdateAsync(fakeHdtExe, feedUrl: null);
-            Assert.True(check.UpdateAvailable);
-            Assert.True(check.AlreadyDownloaded);
+            Assert.False(check.UpdateAvailable);
+            check.UpdateAvailable = true;
+            check.LocalPackagePath = localPkg;
+            check.ExpectedSize = new FileInfo(localPkg).Length;
+            var rejected = await HdtUpdateService.DownloadAndApplyUpdateAsync(check, null, default);
+            Assert.False(rejected.Success);
+            Assert.False(File.Exists(argsLog));
+
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+                check.ExpectedSha256 = BitConverter.ToString(sha.ComputeHash(File.ReadAllBytes(localPkg))).Replace("-", "");
+            File.WriteAllBytes(localPkg, new byte[] { 10, 20, 30, 41 });
+            Assert.False((await HdtUpdateService.DownloadAndApplyUpdateAsync(check, null, default)).Success);
+            Assert.False(File.Exists(argsLog));
+            File.WriteAllBytes(localPkg, new byte[] { 10, 20, 30, 40 });
 
             var sawApplying = false;
             var apply = await HdtUpdateService.DownloadAndApplyUpdateAsync(

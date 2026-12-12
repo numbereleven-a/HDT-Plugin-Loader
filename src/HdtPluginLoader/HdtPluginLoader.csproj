@@ -10,6 +10,9 @@
 
   <ItemGroup>
     <Resource Include="Assets\app.ico" />
+    <Resource Include="Assets\GitHub.png" />
+    <Resource Include="Assets\Boosty.png" />
+    <Resource Include="..\..\.github\assets\TON.png" Link="Assets\TON.png" />
   </ItemGroup>
 
   <ItemGroup>

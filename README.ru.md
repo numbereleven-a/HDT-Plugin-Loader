@@ -64,6 +64,8 @@ https://github.com/numbereleven-a/HDT-Plugin-Loader/releases/latest
 
 Доступные настройки лаунчера:
 
+- Ссылка GitHub открывает репозиторий проекта. При наведении появляется QR-код.
+- Кнопка «Поддержать» открывает способы поддержки через Boosty и Telegram Wallet.
 - Создание ярлыка на рабочем столе (`HDT + Plugins`)
 - Автозапуск HDT с плагинами при входе в Windows *(совет: отключите встроенный «Запускать с Windows» в настройках самого HDT, чтобы трекер не запускался без плагинов)*
 - Автоматический перезапуск HDT, если он уже открыт без загрузчика
@@ -98,7 +100,7 @@ https://github.com/numbereleven-a/HDT-Plugin-Loader/releases/latest
 ```powershell
 dotnet build HDT-Plugin-Loader.sln -c Release
 dotnet test tests\HdtPluginLoader.Tests\HdtPluginLoader.Tests.csproj -c Release
-powershell -ExecutionPolicy Bypass -File scripts\Build-Release.ps1 -Version 1.1.0
+powershell -ExecutionPolicy Bypass -File scripts\Build-Release.ps1 -Version 1.1.1
 ```
 
 ## Скачать

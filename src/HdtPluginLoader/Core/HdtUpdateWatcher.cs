@@ -109,15 +109,24 @@ namespace HdtPluginLoader.Core
                     }
                 }
 
-                // Phase 2: Wait for HDT's Velopack Update.exe to finish replacing current\.
-                if (HdtLocator.IsHdtUpdaterRunning(hdtExePath))
+                // Share one timeout across all updater processes, including multi-stage updates.
+                var updaterTime = new Stopwatch();
+                var restartTime = new Stopwatch();
+                int newPid;
+                bool alreadyAttached;
+                while (true)
                 {
-                    ReportPhase(onPhaseChanged, UpdateWaitPhase.WaitingForUpdater);
-                    var updaterDeadline = DateTime.UtcNow + _updaterTimeout;
-                    while (HdtLocator.IsHdtUpdaterRunning(hdtExePath))
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (HdtLocator.IsHdtUpdaterRunning(hdtExePath))
                     {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        if (DateTime.UtcNow >= updaterDeadline)
+                        if (!updaterTime.IsRunning)
+                        {
+                            updaterTime.Start();
+                            restartTime.Reset();
+                            ReportPhase(onPhaseChanged, UpdateWaitPhase.WaitingForUpdater);
+                        }
+
+                        if (updaterTime.Elapsed >= _updaterTimeout)
                         {
                             return new UpdateWaitResult
                             {
@@ -125,36 +134,22 @@ namespace HdtPluginLoader.Core
                                 Message = "Timed out waiting for HDT update to finish."
                             };
                         }
-
-                        await Task.Delay(_pollInterval, cancellationToken).ConfigureAwait(false);
                     }
-                }
-
-                // Phase 3: Wait briefly for Velopack to launch the updated HDT process.
-                var newPid = FindNewHdtPid(processName, hdtExePath, oldPid, out var alreadyAttached);
-                if (newPid == 0 && !launchIfNoRestart)
-                {
-                    ReportPhase(onPhaseChanged, UpdateWaitPhase.WaitingForHdtRestart);
-                    var restartDeadline = DateTime.UtcNow + _postUpdateRestartTimeout;
-                    while (DateTime.UtcNow < restartDeadline)
+                    else
                     {
-                        cancellationToken.ThrowIfCancellationRequested();
-
-                        // If Update.exe re-spawned (e.g. multi-stage apply), wait for it again.
-                        if (HdtLocator.IsHdtUpdaterRunning(hdtExePath))
-                        {
-                            ReportPhase(onPhaseChanged, UpdateWaitPhase.WaitingForUpdater);
-                            await Task.Delay(_pollInterval, cancellationToken).ConfigureAwait(false);
-                            restartDeadline = DateTime.UtcNow + _postUpdateRestartTimeout;
-                            continue;
-                        }
-
+                        updaterTime.Stop();
                         newPid = FindNewHdtPid(processName, hdtExePath, oldPid, out alreadyAttached);
-                        if (newPid != 0)
+                        if (newPid != 0 || launchIfNoRestart || restartTime.Elapsed >= _postUpdateRestartTimeout)
                             break;
 
-                        await Task.Delay(_pollInterval, cancellationToken).ConfigureAwait(false);
+                        if (!restartTime.IsRunning)
+                        {
+                            restartTime.Start();
+                            ReportPhase(onPhaseChanged, UpdateWaitPhase.WaitingForHdtRestart);
+                        }
                     }
+
+                    await Task.Delay(_pollInterval, cancellationToken).ConfigureAwait(false);
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
@@ -172,8 +167,12 @@ namespace HdtPluginLoader.Core
                 // without unexpectedly re-opening HDT.
                 if (newPid == 0 && !launchIfNoRestart)
                 {
-                    if (File.Exists(hdtExePath))
-                        BootstrapStager.EnsureStaged(_launcher.LoaderDirectory, hdtExePath);
+                    if (!File.Exists(hdtExePath))
+                        return new UpdateWaitResult { Outcome = UpdateWaitOutcome.Error, Message = "HDT executable missing after update." };
+
+                    var stage = BootstrapStager.EnsureStaged(_launcher.LoaderDirectory, hdtExePath);
+                    if (!stage.Success)
+                        return new UpdateWaitResult { Outcome = UpdateWaitOutcome.Error, Message = "Failed to restore bootstrap DLL: " + stage.Error };
 
                     return new UpdateWaitResult
                     {
@@ -182,7 +181,7 @@ namespace HdtPluginLoader.Core
                     };
                 }
 
-                // Phase 4: Let updated HDT/current\ settle briefly, then stage bootstrap and restart with plugins.
+                // Let updated HDT/current\ settle briefly, then stage bootstrap and restart with plugins.
                 ReportPhase(onPhaseChanged, UpdateWaitPhase.Reattaching);
                 if (_preRestartSettleDelay > TimeSpan.Zero)
                     await Task.Delay(_preRestartSettleDelay, cancellationToken).ConfigureAwait(false);

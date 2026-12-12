@@ -39,8 +39,9 @@ namespace HdtPluginLoader.Core
         {
             var info = new HdtInstallationInfo();
 
-            var processName = GetTargetProcessName(customExePath);
-            var running = FindRunningHdtProcess(processName, customExePath);
+            var installed = FindInstalledExePath(customExePath);
+            var target = string.IsNullOrWhiteSpace(customExePath) ? installed : customExePath;
+            var running = FindRunningHdtProcess(GetTargetProcessName(target), target);
             if (running != null)
             {
                 try
@@ -60,7 +61,7 @@ namespace HdtPluginLoader.Core
             }
 
             if (string.IsNullOrEmpty(info.ExePath))
-                info.ExePath = FindInstalledExePath(customExePath);
+                info.ExePath = installed;
 
             if (!string.IsNullOrEmpty(info.ExePath) && File.Exists(info.ExePath))
                 info.Version = ReadFileVersion(info.ExePath);
@@ -324,21 +325,17 @@ namespace HdtPluginLoader.Core
                 // Access denied on HasExited (e.g. elevated process) still means the process is running.
             }
 
-            var score = 0;
-            if (IsLoaderAttached(proc.Id))
-                score += 2;
+            if (!string.IsNullOrEmpty(normalizedPreferredExePath) && !MatchesPath(proc, normalizedPreferredExePath))
+                return -1;
 
-            if (!string.IsNullOrEmpty(normalizedPreferredExePath))
-            {
-                var runningPath = TryGetProcessPath(proc);
-                if (!string.IsNullOrEmpty(runningPath)
-                    && string.Equals(TryGetFullPath(runningPath), normalizedPreferredExePath, StringComparison.OrdinalIgnoreCase))
-                {
-                    score += 1;
-                }
-            }
+            return IsLoaderAttached(proc.Id) ? 1 : 0;
+        }
 
-            return score;
+        internal static bool MatchesPath(Process process, string exePath)
+        {
+            var runningPath = TryGetProcessPath(process);
+            return !string.IsNullOrEmpty(runningPath)
+                && string.Equals(TryGetFullPath(runningPath), exePath, StringComparison.OrdinalIgnoreCase);
         }
 
         private static string TryGetFullPath(string path)

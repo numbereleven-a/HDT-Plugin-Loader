@@ -64,6 +64,8 @@ If Windows blocks a downloaded plugin `.dll`, right-click the file, open **Prope
 
 Available loader settings:
 
+- The GitHub link opens the project repository. Hover over the link to see its QR code.
+- The Donate button opens the Boosty and Telegram Wallet donation options.
 - Create a desktop shortcut (`HDT + Plugins`)
 - Start HDT with plugins at Windows startup *(tip: disable HDT's own "Start with Windows" setting so HDT does not start without plugins)*
 - Automatically restart HDT if it is already running without the loader
@@ -98,7 +100,7 @@ Requires the .NET SDK (HDT does not need to be installed to build or run unit te
 ```powershell
 dotnet build HDT-Plugin-Loader.sln -c Release
 dotnet test tests\HdtPluginLoader.Tests\HdtPluginLoader.Tests.csproj -c Release
-powershell -ExecutionPolicy Bypass -File scripts\Build-Release.ps1 -Version 1.1.0
+powershell -ExecutionPolicy Bypass -File scripts\Build-Release.ps1 -Version 1.1.1
 ```
 
 ## Download

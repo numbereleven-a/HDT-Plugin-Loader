@@ -54,9 +54,8 @@ namespace HdtPluginLoader.Core
         private const string DownloadBaseUrl = "https://github.com/HearthSim/HDT-Releases/releases/download/v";
         private const string PackageId = "HearthstoneDeckTracker";
         private static readonly TimeSpan DefaultCheckTimeout = TimeSpan.FromMilliseconds(2500);
-        private static readonly Regex FullPackageFileRegex = new Regex(
-            @"^HearthstoneDeckTracker-(\d+(?:\.\d+){1,3})-full\.nupkg$",
-            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static bool HasSha256(string hash) =>
+            hash != null && Regex.IsMatch(hash, @"\A[0-9a-fA-F]{64}\z");
 
         [DataContract]
         private sealed class VelopackFeedDto
@@ -202,10 +201,7 @@ namespace HdtPluginLoader.Core
             info.UpdateExePath = updateExePath;
             info.PackagesDir = packagesDir;
 
-            // 1. Check local packages\ for any already-downloaded full package newer than installed.
-            var localBest = FindLatestLocalFullPackage(packagesDir);
-
-            // 2. Check remote Velopack releases.win.json (best-effort with short timeout).
+            // Only reuse a local package if the release feed supplies its digest.
             VelopackAssetDto remoteBest = null;
             Version remoteVer = null;
             if (!string.IsNullOrWhiteSpace(feedUrl))
@@ -227,15 +223,11 @@ namespace HdtPluginLoader.Core
                 }
                 catch
                 {
-                    // Offline or slow network: fall back silently to local package check (or normal launch).
+                    // Offline or slow network: continue normal launch.
                 }
             }
 
-            // Pick the newest candidate strictly greater than InstalledVersion.
-            var useRemote = remoteBest != null && remoteVer != null && remoteVer > installedVer
-                && (localBest == null || remoteVer >= localBest.Version);
-
-            if (useRemote)
+            if (remoteBest != null && remoteVer > installedVer)
             {
                 info.UpdateAvailable = true;
                 info.LatestVersion = remoteVer;
@@ -246,18 +238,6 @@ namespace HdtPluginLoader.Core
                 info.DownloadUrl = BuildAssetDownloadUrl(info.LatestVersionText, info.FileName);
                 info.LocalPackagePath = Path.Combine(packagesDir, info.FileName);
                 info.AlreadyDownloaded = IsLocalPackageValid(info.LocalPackagePath, info.ExpectedSha256, info.ExpectedSize);
-                return info;
-            }
-
-            if (localBest != null && localBest.Version > installedVer)
-            {
-                info.UpdateAvailable = true;
-                info.LatestVersion = localBest.Version;
-                info.LatestVersionText = localBest.VersionText;
-                info.FileName = Path.GetFileName(localBest.Path);
-                info.ExpectedSize = localBest.Size;
-                info.LocalPackagePath = localBest.Path;
-                info.AlreadyDownloaded = true;
             }
 
             return info;
@@ -270,6 +250,9 @@ namespace HdtPluginLoader.Core
         {
             if (update == null || !update.UpdateAvailable)
                 return new HdtApplyUpdateResult { Success = false, Error = "No HDT update is available." };
+
+            if (!HasSha256(update.ExpectedSha256))
+                return new HdtApplyUpdateResult { Error = "Missing or invalid SHA-256 for HDT update." };
 
             if (string.IsNullOrWhiteSpace(update.UpdateExePath) || !File.Exists(update.UpdateExePath))
                 return new HdtApplyUpdateResult { Success = false, Error = "HDT Update.exe was not found." };
@@ -358,6 +341,8 @@ namespace HdtPluginLoader.Core
                     continue;
                 if (string.IsNullOrWhiteSpace(asset.FileName) || string.IsNullOrWhiteSpace(asset.Version))
                     continue;
+                if (!HasSha256(asset.Sha256?.Trim()))
+                    continue;
                 if (!UpdateChecker.TryParseVersion(asset.Version, out var parsedVer))
                     continue;
 
@@ -376,57 +361,6 @@ namespace HdtPluginLoader.Core
             var cleanVer = (rawVersion ?? string.Empty).Trim().TrimStart('v', 'V');
             var cleanFile = Path.GetFileName((fileName ?? string.Empty).Trim());
             return DownloadBaseUrl + cleanVer + "/" + cleanFile;
-        }
-
-        private sealed class LocalPackageCandidate
-        {
-            public string Path;
-            public Version Version;
-            public string VersionText;
-            public long Size;
-        }
-
-        private static LocalPackageCandidate FindLatestLocalFullPackage(string packagesDir)
-        {
-            if (string.IsNullOrWhiteSpace(packagesDir) || !Directory.Exists(packagesDir))
-                return null;
-
-            LocalPackageCandidate best = null;
-            try
-            {
-                foreach (var file in Directory.GetFiles(packagesDir, "HearthstoneDeckTracker-*-full.nupkg", SearchOption.TopDirectoryOnly))
-                {
-                    var name = Path.GetFileName(file);
-                    var match = FullPackageFileRegex.Match(name);
-                    if (!match.Success)
-                        continue;
-
-                    var verText = match.Groups[1].Value;
-                    if (!UpdateChecker.TryParseVersion(verText, out var ver))
-                        continue;
-
-                    var fi = new FileInfo(file);
-                    if (fi.Length <= 0)
-                        continue;
-
-                    if (best == null || ver > best.Version)
-                    {
-                        best = new LocalPackageCandidate
-                        {
-                            Path = file,
-                            Version = ver,
-                            VersionText = verText,
-                            Size = fi.Length
-                        };
-                    }
-                }
-            }
-            catch
-            {
-                // Ignore directory scan errors.
-            }
-
-            return best;
         }
 
         private static async Task DownloadPackageAsync(
@@ -484,12 +418,8 @@ namespace HdtPluginLoader.Core
                             if (expectedSize > 0 && downloaded != expectedSize)
                                 throw new InvalidDataException("Downloaded HDT update package size mismatch.");
 
-                            if (!string.IsNullOrWhiteSpace(expectedSha256))
-                            {
-                                var actualHash = BytesToHex(sha.Hash);
-                                if (!string.Equals(actualHash, expectedSha256.Trim(), StringComparison.OrdinalIgnoreCase))
-                                    throw new InvalidDataException("Downloaded HDT update package failed SHA-256 verification.");
-                            }
+                            if (!string.Equals(BytesToHex(sha.Hash), expectedSha256, StringComparison.OrdinalIgnoreCase))
+                                throw new InvalidDataException("Downloaded HDT update package failed SHA-256 verification.");
                         }
                     }
                 }
@@ -552,17 +482,9 @@ namespace HdtPluginLoader.Core
                 if (expectedSize > 0 && fi.Length != expectedSize)
                     return false;
 
-                if (!string.IsNullOrWhiteSpace(expectedSha256))
-                {
-                    using (var sha = SHA256.Create())
-                    using (var fs = File.OpenRead(path))
-                    {
-                        var actual = BytesToHex(sha.ComputeHash(fs));
-                        return string.Equals(actual, expectedSha256.Trim(), StringComparison.OrdinalIgnoreCase);
-                    }
-                }
-
-                return true;
+                using (var sha = SHA256.Create())
+                using (var fs = File.OpenRead(path))
+                    return string.Equals(BytesToHex(sha.ComputeHash(fs)), expectedSha256, StringComparison.OrdinalIgnoreCase);
             }
             catch
             {

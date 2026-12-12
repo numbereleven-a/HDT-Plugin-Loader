@@ -140,9 +140,16 @@ namespace ToggleTest
     public sealed class FreshHelperPlugin : IPlugin
     {
         public static int HelperCalls;
+        public static int PermanentCalls;
+        private Helper _permanent;
         private sealed class Helper
         {
-            public void HandleStart() { HelperCalls++; }
+            public bool Permanent;
+            public void HandleStart()
+            {
+                if (Permanent) PermanentCalls++;
+                else HelperCalls++;
+            }
         }
         public string Name { get { return ""FreshHelper""; } }
         public string Description { get { return """"; } }
@@ -152,6 +159,11 @@ namespace ToggleTest
         public MenuItem MenuItem { get { return null; } }
         public void OnLoad()
         {
+            if (_permanent == null)
+            {
+                _permanent = new Helper { Permanent = true };
+                GameEvents.OnGameStart.Add(_permanent.HandleStart);
+            }
             var h = new Helper();
             GameEvents.OnGameStart.Add(h.HandleStart);
         }
@@ -215,6 +227,7 @@ namespace ToggleTest
                 // After re-enabling, each must fire exactly ONCE per event (no duplicate zombie handlers).
                 ShimEventDispatcher.RaiseGameStart();
                 Assert.Equal(2, GetFreshCalls());
+                Assert.Equal(2, (int)fresh.Instance.GetType().GetField("PermanentCalls").GetValue(null));
                 Assert.Equal(2, GetGuardedCalls());
             }
             finally

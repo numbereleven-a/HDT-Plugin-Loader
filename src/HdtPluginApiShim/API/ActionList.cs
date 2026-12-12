@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using Hearthstone_Deck_Tracker.Plugins;
 
 namespace Hearthstone_Deck_Tracker.API
@@ -23,6 +24,7 @@ namespace Hearthstone_Deck_Tracker.API
             }
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public void Add(Action<T> action)
         {
             if (action == null)
@@ -140,6 +142,7 @@ namespace Hearthstone_Deck_Tracker.API
             }
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public void Add(Action action)
         {
             if (action == null)
@@ -244,6 +247,7 @@ namespace Hearthstone_Deck_Tracker.API
     {
         private static readonly Assembly ShimAssembly = typeof(ActionList).Assembly;
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static PluginSubscriberOwner Resolve(Delegate del)
         {
             if (del == null)
@@ -332,7 +336,14 @@ namespace Hearthstone_Deck_Tracker.API
                 ? ShimRuntime.CurrentLoadGeneration
                 : 0;
 
-            return new PluginSubscriberOwner(ownerAssembly, ownerType, pluginInstance, loadGeneration);
+            var owner = new PluginSubscriberOwner(ownerAssembly, ownerType, pluginInstance, loadGeneration);
+            if (loadGeneration > 0)
+            {
+                // Resolve -> Add -> plugin. Two helpers can share a handler method but
+                // subscribe at different sites, one just once and one on every load.
+                owner.SubscriptionSite = new StackFrame(2, false);
+            }
+            return owner;
         }
 
         public static bool IsStaleOnLoadReplacement(
@@ -350,7 +361,13 @@ namespace Hearthstone_Deck_Tracker.API
             if (existingOwner.LoadGeneration <= 0 || newOwner.LoadGeneration <= existingOwner.LoadGeneration)
                 return false;
 
-            return Equals(existingMethod, newMethod);
+            var previous = existingOwner.SubscriptionSite;
+            var current = newOwner.SubscriptionSite;
+            return Equals(existingMethod, newMethod)
+                && previous != null && current != null
+                && previous.GetNativeOffset() != StackFrame.OFFSET_UNKNOWN
+                && previous.GetNativeOffset() == current.GetNativeOffset()
+                && Equals(previous.GetMethod(), current.GetMethod());
         }
 
         private static Type FindPluginTypeInHierarchy(Type candidate)

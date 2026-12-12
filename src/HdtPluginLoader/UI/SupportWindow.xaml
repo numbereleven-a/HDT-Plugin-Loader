@@ -1,0 +1,96 @@
+<Window x:Class="HdtPluginLoader.UI.SupportWindow" x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" ResizeMode="NoResize"
+        SizeToContent="WidthAndHeight" UseLayoutRounding="True"
+        Background="#191820" Foreground="#F6F5FB" FontFamily="Segoe UI" FontSize="14">
+    <Window.Resources>
+        <Style TargetType="Button">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Foreground" Value="#F6F5FB"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Padding" Value="12,8"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}" CornerRadius="7"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#363147"/>
+                </Trigger>
+                <Trigger Property="IsKeyboardFocused" Value="True">
+                    <Setter Property="Background" Value="#453D62"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                    <Setter Property="Background" Value="#504771"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style TargetType="Image">
+            <Setter Property="Width" Value="180"/>
+            <Setter Property="Height" Value="180"/>
+            <Setter Property="Margin" Value="0,14"/>
+            <Setter Property="RenderOptions.BitmapScalingMode" Value="NearestNeighbor"/>
+        </Style>
+        <Style TargetType="TextBlock">
+            <Setter Property="TextAlignment" Value="Center"/>
+        </Style>
+        <Style x:Key="Heading" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FontSize" Value="19"/>
+        </Style>
+    </Window.Resources>
+    <Viewbox StretchDirection="DownOnly">
+        <StackPanel Width="564" Margin="24,22,24,18">
+            <TextBlock x:Name="Heading" FontSize="26" FontWeight="SemiBold"/>
+            <TextBlock x:Name="Intro" Foreground="#D1CEDF" Margin="0,6,0,20"/>
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition/>
+                    <ColumnDefinition Width="1"/>
+                    <ColumnDefinition/>
+                </Grid.ColumnDefinitions>
+                <Button Click="OpenBoosty">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource Heading}" Text="Boosty"/>
+                        <Image Source="/Assets/Boosty.png"/>
+                        <TextBlock Foreground="#C5B5FF" Text="boosty.to/numbereleven"/>
+                        <TextBlock x:Name="SupportText"/>
+                    </StackPanel>
+                </Button>
+                <Border Grid.Column="1" Background="#464151" Margin="0,6"/>
+                <Button Grid.Column="2" Click="CopyWallet" x:Name="WalletButton">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource Heading}" Text="Telegram Wallet"/>
+                        <Image Source="/Assets/TON.png"/>
+                        <TextBlock Text="USDT (Tether)"/>
+                        <TextBlock Text="TON (The Open Network)" Foreground="#D1CEDF"/>
+                    </StackPanel>
+                </Button>
+            </Grid>
+            <Border CornerRadius="7" Background="#2A2737" Margin="0,18,0,14" Padding="8">
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" x:Name="CopyButton" MinWidth="125"
+                            Foreground="#D3C7FF" FontWeight="SemiBold" Click="CopyWallet"/>
+                    <TextBox x:Name="Address" Text="UQCPR4mSZ_FgQ54Ng-0pHg8ZuBA3OtPQFccw9CKCyFGWBPFU"
+                             IsReadOnly="True" BorderThickness="0" Background="Transparent" Foreground="White"
+                             TextAlignment="Center" VerticalAlignment="Center" FontFamily="Consolas" FontSize="15"/>
+                </DockPanel>
+            </Border>
+            <Button x:Name="CloseButton" IsCancel="True" HorizontalAlignment="Center" MinWidth="112"
+                    BorderThickness="0" FontWeight="SemiBold">
+                <Button.Style>
+                    <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                        <Setter Property="Background" Value="#534783"/>
+                    </Style>
+                </Button.Style>
+            </Button>
+        </StackPanel>
+    </Viewbox>
+</Window>

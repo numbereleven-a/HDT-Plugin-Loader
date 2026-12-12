@@ -117,7 +117,7 @@ namespace HdtPluginLoader.Core
                     };
                 }
 
-                if (!TryStopHdtGracefully(HdtLocator.GetTargetProcessName(hdt.ExePath), out var stopError))
+                if (!TryStopHdtGracefully(hdt, out var stopError))
                 {
                     return new LaunchResult
                     {
@@ -190,11 +190,23 @@ namespace HdtPluginLoader.Core
                         }
                     }
 
+                    if (!confirmed && !manageSignaled)
+                    {
+                        return new LaunchResult
+                        {
+                            Status = LaunchStatus.Error,
+                            ProcessId = pid,
+                            Message = AppLocalization.T(
+                                "HDT запущен, но подключение загрузчика не подтверждено за отведённое время. Нажмите «Обновить статус».",
+                                "HDT started, but loader attachment was not confirmed in time. Click Refresh to check status.")
+                        };
+                    }
+
                     return new LaunchResult
                     {
                         Status = LaunchStatus.Launched,
                         ProcessId = pid,
-                        LoaderConfirmed = confirmed,
+                        LoaderConfirmed = true,
                         ManageSignaled = manageSignaled
                     };
                 }
@@ -209,101 +221,45 @@ namespace HdtPluginLoader.Core
             }
         }
 
-        private static bool TryStopHdtGracefully(string processName, out string error)
+        private static bool TryStopHdtGracefully(HdtInstallationInfo hdt, out string error)
         {
             error = string.Empty;
             try
             {
-                var procs = Process.GetProcessesByName(string.IsNullOrWhiteSpace(processName) ? "HearthstoneDeckTracker" : processName);
+                Process process;
                 try
                 {
-                    foreach (var p in procs)
+                    process = Process.GetProcessById(hdt.ProcessId);
+                }
+                catch (ArgumentException)
+                {
+                    return true; // Already exited.
+                }
+
+                using (process)
+                {
+                    if (process.HasExited)
+                        return true;
+
+                    if (!HdtLocator.MatchesPath(process, hdt.ExePath))
                     {
-                        try
-                        {
-                            if (!p.HasExited)
-                                p.CloseMainWindow();
-                        }
-                        catch
-                        {
-                            // Ignore close failures on individual handles.
-                        }
-                    }
-
-                    var deadline = DateTime.UtcNow.AddSeconds(8);
-                    while (DateTime.UtcNow < deadline)
-                    {
-                        var anyAlive = false;
-                        foreach (var p in procs)
-                        {
-                            try
-                            {
-                                if (!p.HasExited)
-                                {
-                                    anyAlive = true;
-                                    break;
-                                }
-                            }
-                            catch
-                            {
-                                // Process exited.
-                            }
-                        }
-
-                        if (!anyAlive)
-                            break;
-
-                        Thread.Sleep(150);
-                    }
-
-                    // Fallback termination only if graceful close stalled.
-                    Exception lastKillError = null;
-                    var stillRunningPids = new System.Collections.Generic.List<int>();
-                    foreach (var p in procs)
-                    {
-                        try
-                        {
-                            if (!p.HasExited)
-                            {
-                                p.Kill();
-                                p.WaitForExit(3000);
-                                if (!p.HasExited)
-                                    stillRunningPids.Add(p.Id);
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            try
-                            {
-                                if (!p.HasExited)
-                                {
-                                    lastKillError = ex;
-                                    stillRunningPids.Add(p.Id);
-                                }
-                            }
-                            catch
-                            {
-                                // Process exited or handle became inaccessible after exit.
-                            }
-                        }
-                    }
-
-                    if (stillRunningPids.Count > 0)
-                    {
-                        error = lastKillError != null
-                            ? "Could not stop existing HDT process (PID " + string.Join(", ", stillRunningPids) + "): " + lastKillError.Message
-                            : "Existing HDT process (PID " + string.Join(", ", stillRunningPids) + ") did not exit in time.";
+                        error = "Could not verify the running HDT executable.";
                         return false;
                     }
-                }
-                finally
-                {
-                    foreach (var p in procs)
-                        p.Dispose();
+
+                    process.CloseMainWindow();
+                    if (!process.WaitForExit(8000))
+                    {
+                        process.Kill();
+                        if (!process.WaitForExit(3000))
+                        {
+                            error = "Existing HDT process (PID " + hdt.ProcessId + ") did not exit in time.";
+                            return false;
+                        }
+                    }
                 }
 
-                // Wait briefly for OS file handles in HDT current\ to release.
-                Thread.Sleep(300);
+                Thread.Sleep(300); // Allow handles in current\ to be released.
                 return true;
             }
             catch (Exception ex)
