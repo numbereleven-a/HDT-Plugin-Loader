@@ -209,6 +209,14 @@ namespace HdtPluginLoader.Tests
             Assert.Equal("v1.2.0", parsed.LatestVersion);
             Assert.Equal("https://github.com/numbereleven-a/HDT-Plugin-Loader/releases/tag/v1.2.0", parsed.ReleaseUrl);
 
+            var same = UpdateChecker.ParseLatestReleaseJson(json, new Version(1, 2));
+            Assert.False(same.UpdateAvailable);
+            Assert.Equal("v1.2.0", same.LatestVersion);
+            var older = UpdateChecker.ParseLatestReleaseJson("{\"tag_name\":\"v1.2\"}", new Version(1, 2, 1));
+            Assert.False(older.UpdateAvailable);
+            Assert.Equal("v1.2", older.LatestVersion);
+            Assert.Empty(UpdateChecker.ParseLatestReleaseJson("{}", v1).LatestVersion);
+
             // Unsafe non-GitHub / non-HTTPS release URL falls back safely.
             const string unsafeJson = "{\"tag_name\":\"v1.3.0\",\"html_url\":\"javascript:alert(1)\"}";
             var safeFallback = UpdateChecker.ParseLatestReleaseJson(unsafeJson, new Version(1, 0, 2));

@@ -81,22 +81,27 @@ namespace HdtPluginHost
                         HostLogger.Info("HDT Core initialized (v" + hdtVersion + "). Installing EventBridge and loading plugins.");
 
                         var bridge = new HdtEventBridge();
-                        bridge.Install(hdtAssembly);
-
                         var manager = new PluginHostManager(loaderDir, bridge);
                         _manager = manager;
 
-                        app.Dispatcher.BeginInvoke((Action)(() =>
+                        // Only metadata and cache I/O run alongside the event hooks.
+                        var preparation = Task.Run(manager.PreparePlugins);
+                        bridge.Install(hdtAssembly);
+
+                        app.Dispatcher.BeginInvoke((Action)(async () =>
                         {
                             try
                             {
-                                manager.DiscoverAndLoadAll();
+                                app.Exit += (_, __) => ShutdownHost();
+                                mainWindow.Closed += (_, __) => ShutdownHost();
+
+                                var plugins = await preparation;
+                                if (!await manager.LoadAtStartupAsync(plugins))
+                                    return;
+
                                 _menuInjector = new HdtMenuInjector(manager, mainWindow, hdtVersion);
                                 _menuInjector.Attach();
                                 manager.StartUpdateLoop(app.Dispatcher);
-
-                                app.Exit += (_, __) => ShutdownHost();
-                                mainWindow.Closed += (_, __) => ShutdownHost();
                             }
                             catch (Exception ex)
                             {

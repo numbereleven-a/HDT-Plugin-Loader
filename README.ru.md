@@ -64,6 +64,7 @@ https://github.com/numbereleven-a/HDT-Plugin-Loader/releases/latest
 
 Доступные настройки лаунчера:
 
+- При открытии настроек лаунчер проверяет свою версию на GitHub. Нажмите «Проверить обновления» под названием лаунчера, чтобы повторить проверку. Если доступна новая версия, нажмите на её номер, чтобы открыть страницу релиза.
 - Ссылка GitHub открывает репозиторий проекта. При наведении появляется QR-код.
 - Кнопка «Поддержать» открывает способы поддержки через Boosty и Telegram Wallet.
 - Создание ярлыка на рабочем столе (`HDT + Plugins`)
@@ -101,7 +102,7 @@ https://github.com/numbereleven-a/HDT-Plugin-Loader/releases/latest
 ```powershell
 dotnet build HDT-Plugin-Loader.sln -c Release
 dotnet test tests\HdtPluginLoader.Tests\HdtPluginLoader.Tests.csproj -c Release
-powershell -ExecutionPolicy Bypass -File scripts\Build-Release.ps1 -Version 1.2
+powershell -ExecutionPolicy Bypass -File scripts\Build-Release.ps1 -Version 1.3
 ```
 
 Для релизного ZIP скрипт берёт `0Harmony.dll` и `Mono.Cecil.dll` без локальных путей отладки из релиза проекта 1.1.1. При первом запуске он скачивает архив и сверяет SHA-256. Для сборки без скачивания передайте путь к этому архиву через `-DependencyArchive`. Скрипт запускает тесты с релизными DLL и проверяет состав и контрольные суммы файлов в итоговом ZIP.

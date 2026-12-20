@@ -1,6 +1,6 @@
 param(
     [ValidatePattern('^\d+\.\d+(\.\d+)?$')]
-    [string]$Version = "1.2",
+    [string]$Version = "1.3",
     [ValidatePattern('^([a-zA-Z0-9_-][a-zA-Z0-9_.-]*)?$')]
     [string]$OutputSubDir = "",
     [string]$DependencyArchive = ""

@@ -64,6 +64,7 @@ If Windows blocks a downloaded plugin `.dll`, right-click the file, open **Prope
 
 Available loader settings:
 
+- The loader checks GitHub for a new loader version when you open Settings. Click **Check for updates** below the loader name to check again. If an update is available, click its version to open the release page.
 - The GitHub link opens the project repository. Hover over the link to see its QR code.
 - The Donate button opens the Boosty and Telegram Wallet donation options.
 - Create a desktop shortcut (`HDT + Plugins`)
@@ -101,7 +102,7 @@ Requires the .NET SDK (HDT does not need to be installed to build or run unit te
 ```powershell
 dotnet build HDT-Plugin-Loader.sln -c Release
 dotnet test tests\HdtPluginLoader.Tests\HdtPluginLoader.Tests.csproj -c Release
-powershell -ExecutionPolicy Bypass -File scripts\Build-Release.ps1 -Version 1.2
+powershell -ExecutionPolicy Bypass -File scripts\Build-Release.ps1 -Version 1.3
 ```
 
 The release script uses copies of `0Harmony.dll` and `Mono.Cecil.dll` without local debug paths from project release 1.1.1. It downloads the archive on first use and verifies its SHA-256. To skip the download, pass the archive path with `-DependencyArchive`. The script runs tests with the release binaries and verifies the file list and hashes in the final ZIP.

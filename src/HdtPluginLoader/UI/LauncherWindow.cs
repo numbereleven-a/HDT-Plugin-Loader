@@ -34,7 +34,9 @@ namespace HdtPluginLoader.UI
         private bool _updatingUi;
         private bool _launchInProgress;
         private bool _isClosed;
-        private string _updateUrl;
+        private TextBlock _loaderUpdates;
+        private UpdateCheckResult _loaderRelease;
+        private bool _checkingLoader;
 
         public LauncherWindow(LauncherSettings settings, HdtLauncherService launcher, string initialBanner = null)
         {
@@ -72,30 +74,12 @@ namespace HdtPluginLoader.UI
 
             // Header
             var header = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
-            var titleStack = new StackPanel();
-            titleStack.Children.Add(new TextBlock
-            {
-                Text = "HDT Plugin Loader",
-                FontSize = 20,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = Brushes.White
-            });
-            titleStack.Children.Add(new TextBlock
-            {
-                Text = AppLocalization.T(
-                    "Запуск Hearthstone Deck Tracker с поддержкой плагинов",
-                    "Launch Hearthstone Deck Tracker with plugin support"),
-                FontSize = 12,
-                Foreground = new SolidColorBrush(Color.FromRgb(0x9E, 0xAC, 0xC0)),
-                Margin = new Thickness(0, 2, 0, 0)
-            });
-            DockPanel.SetDock(titleStack, Dock.Left);
-            header.Children.Add(titleStack);
-
             _langCombo = new ComboBox
             {
-                Width = 105,
-                Height = 28,
+                Height = 24,
+                Padding = new Thickness(6, 0, 2, 0),
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Top,
                 HorizontalAlignment = HorizontalAlignment.Right
             };
@@ -107,10 +91,34 @@ namespace HdtPluginLoader.UI
             DockPanel.SetDock(_langCombo, Dock.Right);
             header.Children.Add(_langCombo);
 
+            var titleStack = new StackPanel();
+            var title = new TextBlock
+            {
+                Text = "HDT Plugin Loader",
+                FontSize = 20,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Brushes.White
+            };
+            title.Inlines.Add(new Run("  v" + GetVersionString())
+            {
+                FontSize = 14,
+                Foreground = Brushes.LightSteelBlue
+            });
+            titleStack.Children.Add(title);
+            _loaderUpdates = new TextBlock
+            {
+                Foreground = Brushes.LightSteelBlue,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 3, 0, 0)
+            };
+            RenderLoaderUpdates();
+            titleStack.Children.Add(_loaderUpdates);
+            header.Children.Add(titleStack);
+
             Grid.SetRow(header, 0);
             root.Children.Add(header);
 
-            // Banner (error / update notice)
+            // Launch and settings messages
             _bannerBorder = new Border
             {
                 Background = new SolidColorBrush(Color.FromRgb(0x3A, 0x26, 0x28)),
@@ -128,11 +136,6 @@ namespace HdtPluginLoader.UI
                 Foreground = Brushes.White
             };
             _bannerBorder.Child = _bannerText;
-            _bannerBorder.MouseLeftButtonUp += (_, __) =>
-            {
-                if (!string.IsNullOrEmpty(_updateUrl))
-                    OpenUrl(_updateUrl);
-            };
             var body = new StackPanel();
             var scroll = new ScrollViewer
             {
@@ -284,6 +287,17 @@ namespace HdtPluginLoader.UI
             var uninstallBtn = CreateButton(
                 AppLocalization.T("Очистить интеграцию с HDT", "Clean Up HDT Integration"),
                 OnUninstallClick);
+            uninstallBtn.ToolTip = new TextBlock
+            {
+                MaxWidth = 360,
+                TextWrapping = TextWrapping.Wrap,
+                Text = AppLocalization.T(
+                    "Отключает автозапуск лаунчера при входе в Windows и удаляет из папки HDT файл HdtPluginBootstrap.dll.\n\n" +
+                    "Плагины и их настройки сохранятся. При следующем запуске HDT через лаунчер файл восстановится.",
+                    "Disables the loader at Windows startup and removes HdtPluginBootstrap.dll from the HDT folder.\n\n" +
+                    "Your plugins and settings are kept. The loader restores the file the next time it starts HDT.")
+            };
+            ToolTipService.SetShowDuration(uninstallBtn, 15000);
             uninstallBtn.Margin = new Thickness(0);
             DockPanel.SetDock(uninstallBtn, Dock.Left);
             footer.Children.Add(uninstallBtn);
@@ -590,15 +604,23 @@ namespace HdtPluginLoader.UI
             try
             {
                 SystemIntegration.SetLoaderAutostart(false, Assembly.GetExecutingAssembly().Location);
-                if (hdt.Found && !BootstrapStager.RemoveStaged(hdt.ExePath, out var err))
+                if (!hdt.Found)
+                {
+                    ShowBanner(AppLocalization.T(
+                        "Автозапуск лаунчера отключён. HDT не найден. Удаление HdtPluginBootstrap.dll пропущено.",
+                        "Loader autostart is disabled. HDT was not found. Skipped removal of HdtPluginBootstrap.dll."),
+                        isError: true);
+                }
+                else if (!BootstrapStager.RemoveStaged(hdt.ExePath, out var err))
                 {
                     ShowBanner(err, isError: true);
-                    return;
                 }
-
-                ShowBanner(
-                    AppLocalization.T("Интеграция с HDT очищена (автозапуск отключён, bootstrap удалён).", "HDT integration cleaned up (autostart disabled, bootstrap removed)."),
-                    isError: false);
+                else
+                {
+                    ShowBanner(AppLocalization.T(
+                        "Интеграция с HDT очищена. Автозапуск лаунчера отключён.",
+                        "HDT integration cleaned up. Loader autostart is disabled."), isError: false);
+                }
                 RefreshStatus();
             }
             catch (Exception ex)
@@ -609,35 +631,64 @@ namespace HdtPluginLoader.UI
 
         private async Task CheckUpdatesAsync()
         {
-            try
+            if (_checkingLoader)
+                return;
+
+            _checkingLoader = true;
+            RenderLoaderUpdates();
+            _loaderRelease = await UpdateChecker.CheckLatestAsync(GetCurrentAppVersion());
+            _checkingLoader = false;
+            if (!_isClosed)
+                RenderLoaderUpdates();
+        }
+
+        private void RenderLoaderUpdates()
+        {
+            var line = _loaderUpdates.Inlines;
+            line.Clear();
+            if (_checkingLoader)
             {
-                var ver = GetCurrentAppVersion();
-                var check = await UpdateChecker.CheckLatestAsync(ver).ConfigureAwait(false);
-                if (!check.UpdateAvailable || _isClosed)
-                    return;
-
-                await Dispatcher.InvokeAsync(() =>
-                {
-                    if (_isClosed)
-                        return;
-
-                    ShowBanner(
-                        AppLocalization.T(
-                            "Доступна новая версия HDT-Plugin-Loader (" + check.LatestVersion + ") — нажмите здесь, чтобы открыть релиз.",
-                            "A new version of HDT-Plugin-Loader (" + check.LatestVersion + ") is available — click here to open releases."),
-                        isError: false,
-                        clickUrl: check.ReleaseUrl);
-                });
+                line.Add(AppLocalization.T("Проверяем версию загрузчика на GitHub…", "Checking the loader version on GitHub…"));
+                return;
             }
-            catch
+
+            var check = new Hyperlink(new Run(AppLocalization.T("Проверить обновления", "Check for updates")))
             {
-                // Ignore update check or dispatcher teardown errors.
+                Foreground = Brushes.LightSkyBlue
+            };
+            check.Click += async (_, __) => await CheckUpdatesAsync();
+            line.Add(check);
+            if (_loaderRelease == null)
+                return;
+
+            line.Add("   ·   ");
+            if (string.IsNullOrEmpty(_loaderRelease.LatestVersion))
+            {
+                line.Add(new Run(AppLocalization.T("Не удалось проверить версию на GitHub", "Could not check GitHub"))
+                    { Foreground = Brushes.SandyBrown });
+            }
+            else if (_loaderRelease.UpdateAvailable)
+            {
+                var release = new Hyperlink(new Run(AppLocalization.T("Открыть релиз ", "Open release ") + _loaderRelease.LatestVersion))
+                {
+                    Foreground = Brushes.LightGreen,
+                    ToolTip = AppLocalization.T("Открыть релиз на GitHub", "Open release on GitHub")
+                };
+                release.Click += (_, __) =>
+                {
+                    if (!OpenUrl(_loaderRelease.ReleaseUrl))
+                        ShowBanner(AppLocalization.T("Не удалось открыть GitHub.", "Could not open GitHub."), isError: true);
+                };
+                line.Add(release);
+            }
+            else
+            {
+                line.Add("GitHub " + _loaderRelease.LatestVersion + AppLocalization.T(" — обновлений нет", " — no updates"));
             }
         }
 
-        private void ShowBanner(string message, bool isError, string clickUrl = null)
+        private void ShowBanner(string message, bool isError)
         {
-            _updateUrl = clickUrl;
             _bannerText.Text = message;
             _bannerBorder.Background = new SolidColorBrush(isError
                 ? Color.FromRgb(0x3A, 0x26, 0x28)
@@ -645,7 +696,6 @@ namespace HdtPluginLoader.UI
             _bannerBorder.BorderBrush = new SolidColorBrush(isError
                 ? Color.FromRgb(0xC9, 0x51, 0x5A)
                 : Color.FromRgb(0x47, 0xB8, 0x7A));
-            _bannerBorder.Cursor = !string.IsNullOrEmpty(clickUrl) ? System.Windows.Input.Cursors.Hand : System.Windows.Input.Cursors.Arrow;
             _bannerBorder.Visibility = Visibility.Visible;
         }
 

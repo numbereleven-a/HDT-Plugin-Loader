@@ -126,7 +126,9 @@ namespace HdtPluginHost.Rewriting
             return result;
         }
 
-        public RewriteOutcome PrepareForLoad(string dllPath)
+        public RewriteOutcome PrepareForLoad(string dllPath) => PrepareForLoad(dllPath, null);
+
+        internal RewriteOutcome PrepareForLoad(string dllPath, AssemblyInspectionResult inspection)
         {
             if (string.IsNullOrWhiteSpace(dllPath) || !File.Exists(dllPath))
                 throw new FileNotFoundException("Plugin assembly not found.", dllPath);
@@ -142,6 +144,17 @@ namespace HdtPluginHost.Rewriting
             var fileName = Path.GetFileName(dllPath);
             var targetDir = Path.Combine(_cacheRoot, RewriterVersion, hashKey);
             var targetPath = Path.Combine(targetDir, fileName);
+
+            // Inspect already found the redirected types. A matching cache key covers
+            // the entire DLL and shim version. Unmodified wrappers still need dependency checks.
+            if (inspection?.RequiresRewrite == true && File.Exists(targetPath))
+            {
+                outcome.LoadPath = targetPath;
+                outcome.FromCache = true;
+                outcome.WasRewritten = true;
+                outcome.RedirectedTypes.AddRange(inspection.RedirectedTypes);
+                return outcome;
+            }
 
             using (var resolver = CreateResolver(Path.GetDirectoryName(dllPath)))
             using (var ms = new MemoryStream(sourceBytes, writable: false))

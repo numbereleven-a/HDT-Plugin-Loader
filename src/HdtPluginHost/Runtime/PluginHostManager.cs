@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Threading;
 using HdtPluginHost.Config;
@@ -98,25 +99,58 @@ namespace HdtPluginHost.Runtime
             }
         }
 
-        public int DiscoverAndLoadAll()
+        internal sealed class PreparedPlugin
+        {
+            public string Path;
+            public List<string> TypeNames;
+            public RewriteOutcome Rewrite;
+            public string Error;
+        }
+
+        internal List<PreparedPlugin> PreparePlugins()
         {
             EnsurePrimaryPluginsDirectory();
-
-            var candidates = CollectCandidateDlls();
-            var newlyAdded = 0;
-
-            foreach (var dllPath in candidates)
+            var prepared = new List<PreparedPlugin>();
+            foreach (var path in CollectCandidateDlls())
             {
-                newlyAdded += LoadPluginDll(dllPath);
+                var plugin = PreparePlugin(path);
+                if (plugin != null)
+                    prepared.Add(plugin);
             }
+            return prepared;
+        }
 
+        public int DiscoverAndLoadAll()
+        {
+            var added = PreparePlugins().Sum(LoadPluginDll);
+            ReportLoaded(added);
+            return added;
+        }
+
+        // Called on the HDT dispatcher. Let input and rendering run between DLLs.
+        internal async Task<bool> LoadAtStartupAsync(List<PreparedPlugin> plugins)
+        {
+            var added = 0;
+            foreach (var plugin in plugins)
+            {
+                await Dispatcher.Yield(DispatcherPriority.Background);
+                if (_shuttingDown)
+                    return false;
+                added += LoadPluginDll(plugin);
+            }
+            if (_shuttingDown)
+                return false;
+            ReportLoaded(added);
+            return true;
+        }
+
+        private void ReportLoaded(int newlyAdded)
+        {
             if (newlyAdded > 0)
             {
                 HostLogger.Info("Loaded " + newlyAdded + " plugin(s).");
                 RaisePluginsChanged();
             }
-
-            return newlyAdded;
         }
 
         public void StartUpdateLoop(Dispatcher dispatcher)
@@ -251,49 +285,63 @@ namespace HdtPluginHost.Runtime
             return results;
         }
 
-        private int LoadPluginDll(string dllPath)
+        private PreparedPlugin PreparePlugin(string dllPath)
         {
             var inspection = _rewriter.Inspect(dllPath);
             if (!inspection.IsManagedAssembly || !inspection.ContainsIPlugin)
-                return 0;
+                return null;
 
             var fileName = Path.GetFileName(dllPath);
-            var sourceDir = Path.GetDirectoryName(dllPath);
-
-            // Skip if every plugin type in this DLL is already registered.
             lock (_sync)
             {
                 if (inspection.PluginTypeNames.All(t => _loadedPluginIds.Contains(BuildPluginId(fileName, t))))
+                    return null;
+            }
+
+            var plugin = new PreparedPlugin { Path = dllPath, TypeNames = inspection.PluginTypeNames };
+            try
+            {
+                plugin.Rewrite = _rewriter.PrepareForLoad(dllPath, inspection);
+                if (plugin.Rewrite.WasRewritten)
+                {
+                    HostLogger.Info(string.Format(
+                        "Prepared plugin '{0}' (rewritten=True, cache={1}, redirected={2}).",
+                        fileName, plugin.Rewrite.FromCache, string.Join(", ", plugin.Rewrite.RedirectedTypes)));
+                }
+            }
+            catch (Exception ex)
+            {
+                HostLogger.Error("Failed to rewrite plugin assembly: " + dllPath, ex);
+                plugin.Error = "Rewrite failed: " + ex.Message;
+            }
+            return plugin;
+        }
+
+        private int LoadPluginDll(PreparedPlugin plugin)
+        {
+            var dllPath = plugin.Path;
+            var fileName = Path.GetFileName(dllPath);
+            // Separate plugin directories can contain copies of the same DLL.
+            lock (_sync)
+            {
+                if (plugin.TypeNames.All(t => _loadedPluginIds.Contains(BuildPluginId(fileName, t))))
                     return 0;
             }
 
+            if (plugin.Error != null)
+            {
+                RegisterFailedPlugin(dllPath, plugin.TypeNames[0], plugin.Error);
+                return 1;
+            }
+
+            var sourceDir = Path.GetDirectoryName(dllPath);
             if (!string.IsNullOrEmpty(sourceDir))
             {
                 lock (_companionSearchDirs)
                     _companionSearchDirs.Add(sourceDir);
             }
 
-            RewriteOutcome rewrite;
-            try
-            {
-                rewrite = _rewriter.PrepareForLoad(dllPath);
-                if (rewrite.WasRewritten)
-                {
-                    HostLogger.Info(string.Format(
-                        "Prepared plugin '{0}' (rewritten={1}, cache={2}, redirected={3}).",
-                        fileName,
-                        rewrite.WasRewritten,
-                        rewrite.FromCache,
-                        string.Join(", ", rewrite.RedirectedTypes)));
-                }
-            }
-            catch (Exception ex)
-            {
-                HostLogger.Error("Failed to rewrite plugin assembly: " + dllPath, ex);
-                RegisterFailedPlugin(dllPath, inspection.PluginTypeNames.FirstOrDefault() ?? fileName, "Rewrite failed: " + ex.Message);
-                return 1;
-            }
-
+            var rewrite = plugin.Rewrite;
             Assembly loadedAssembly;
             try
             {
@@ -306,12 +354,12 @@ namespace HdtPluginHost.Runtime
             catch (Exception ex)
             {
                 HostLogger.Error("Failed to load plugin assembly: " + rewrite.LoadPath, ex);
-                RegisterFailedPlugin(dllPath, inspection.PluginTypeNames.FirstOrDefault() ?? fileName, "Load failed: " + ex.Message);
+                RegisterFailedPlugin(dllPath, plugin.TypeNames[0], "Load failed: " + ex.Message);
                 return 1;
             }
 
             var added = 0;
-            foreach (var typeName in inspection.PluginTypeNames)
+            foreach (var typeName in plugin.TypeNames)
             {
                 var pluginId = BuildPluginId(fileName, typeName);
                 lock (_sync)

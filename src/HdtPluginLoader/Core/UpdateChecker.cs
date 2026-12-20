@@ -49,7 +49,7 @@ namespace HdtPluginLoader.Core
             }
             catch
             {
-                // Update checks are strictly best-effort and silent when offline.
+                // An empty LatestVersion tells the UI the check failed.
             }
 
             return result;
@@ -72,11 +72,11 @@ namespace HdtPluginLoader.Core
             if (string.IsNullOrEmpty(tag) || !TryParseVersion(tag, out var latest))
                 return result;
 
+            result.LatestVersion = tag;
             if (latest > NormalizeVersion(currentVersion))
             {
                 var fallbackUrl = "https://github.com/" + repo + "/releases/latest";
                 result.UpdateAvailable = true;
-                result.LatestVersion = tag;
                 result.ReleaseUrl = IsSafeReleaseUrl(dto.HtmlUrl) ? dto.HtmlUrl.Trim() : fallbackUrl;
             }
 

@@ -59,7 +59,8 @@ namespace HdtPluginLoader.Tests
             Assert.True(File.Exists(first.LoadPath));
 
             // Second call must hit cache.
-            var second = rewriter.PrepareForLoad(pluginDll);
+            var second = rewriter.PrepareForLoad(pluginDll, inspection);
+            Assert.Equal(inspection.RedirectedTypes, second.RedirectedTypes);
             Assert.True(second.WasRewritten);
             Assert.True(second.FromCache);
             Assert.Equal(first.LoadPath, second.LoadPath);
