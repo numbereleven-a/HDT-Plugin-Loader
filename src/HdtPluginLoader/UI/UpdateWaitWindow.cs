@@ -16,7 +16,6 @@ namespace HdtPluginLoader.UI
         private readonly string _hdtExePathOverride;
         private readonly bool _launchIfNoRestart;
         private readonly bool _openManagerAfter;
-        private readonly Action<string> _onErrorShowSettings;
 
         private readonly CancellationTokenSource _cts = new CancellationTokenSource();
         private readonly TextBlock _statusText;
@@ -26,7 +25,7 @@ namespace HdtPluginLoader.UI
         private volatile bool _launchWithoutWaitingRequested;
         private bool _isClosing;
 
-        public int ResultExitCode { get; private set; }
+        public string ErrorMessage { get; private set; }
 
         public UpdateWaitWindow(
             LauncherSettings settings,
@@ -34,8 +33,7 @@ namespace HdtPluginLoader.UI
             int? oldPid,
             string hdtExePathOverride,
             bool launchIfNoRestart,
-            bool openManagerAfter,
-            Action<string> onErrorShowSettings = null)
+            bool openManagerAfter)
         {
             _settings = settings ?? new LauncherSettings();
             _launcher = launcher ?? new HdtLauncherService();
@@ -43,7 +41,6 @@ namespace HdtPluginLoader.UI
             _hdtExePathOverride = hdtExePathOverride;
             _launchIfNoRestart = launchIfNoRestart;
             _openManagerAfter = openManagerAfter;
-            _onErrorShowSettings = onErrorShowSettings;
 
             Title = "HDT Plugin Loader";
             Width = 460;
@@ -156,16 +153,14 @@ namespace HdtPluginLoader.UI
                 case UpdateWaitOutcome.AlreadyAttached:
                 case UpdateWaitOutcome.SilentUpdateStaged:
                 case UpdateWaitOutcome.Cancelled:
-                    ResultExitCode = 0;
                     Close();
                     return;
 
                 default:
-                    ResultExitCode = 1;
-                    var err = string.IsNullOrWhiteSpace(waitResult.Message)
+                    ErrorMessage = string.IsNullOrWhiteSpace(waitResult.Message)
                         ? AppLocalization.T("Не удалось переподключить плагины после обновления HDT.", "Failed to re-attach plugins after HDT update.")
                         : waitResult.Message;
-                    _onErrorShowSettings?.Invoke(err);
+
                     Close();
                     return;
             }
@@ -200,17 +195,11 @@ namespace HdtPluginLoader.UI
             if (_isClosing)
                 return;
 
-            if (launch.Status == LaunchStatus.Launched || launch.Status == LaunchStatus.AlreadyRunningWithLoader)
-            {
-                ResultExitCode = 0;
-                Close();
-            }
-            else
-            {
-                ResultExitCode = 1;
-                _onErrorShowSettings?.Invoke(launch.Message);
-                Close();
-            }
+            if (launch.Status != LaunchStatus.Launched && launch.Status != LaunchStatus.AlreadyRunningWithLoader)
+                ErrorMessage = string.IsNullOrWhiteSpace(launch.Message)
+                    ? AppLocalization.T("Не удалось запустить HDT.", "Failed to launch HDT.")
+                    : launch.Message;
+            Close();
         }
 
         private void OnLaunchWithoutWaitingClick(object sender, RoutedEventArgs e)
@@ -225,7 +214,7 @@ namespace HdtPluginLoader.UI
         {
             _launchWithoutWaitingRequested = false;
             try { _cts.Cancel(); } catch { }
-            ResultExitCode = 0;
+
             Close();
         }
 

@@ -122,6 +122,48 @@ namespace HdtPluginLoader.Tests
         }
 
         [Theory]
+        [InlineData("HearthstoneDeckTracker.exe")]
+        [InlineData("Hearthstone Deck Tracker.exe")]
+        [InlineData("app-1.59.7/HearthstoneDeckTracker.exe")]
+        public async System.Threading.Tasks.Task HdtLocator_ResolvesVelopackStubsAndLegacyPaths(string selectedName)
+        {
+            var root = Path.Combine(_tempRoot, "Custom HDT");
+            var selected = Path.Combine(root, selectedName);
+            var current = Path.Combine(root, "current", "HearthstoneDeckTracker.exe");
+            Directory.CreateDirectory(Path.GetDirectoryName(selected));
+            Directory.CreateDirectory(Path.GetDirectoryName(current));
+            File.WriteAllText(selected, "stub");
+            File.WriteAllText(current, "current");
+            File.WriteAllText(Path.Combine(root, "Update.exe"), "updater");
+            File.WriteAllText(Path.Combine(root, "current", "sq.version"), "<package><version>1.62.6</version></package>");
+
+            Assert.Equal(current, HdtLocator.FindInstalledExePath(selected, _tempRoot));
+            Assert.True(HdtUpdateService.TryGetVelopackLayout(selected, out var detectedRoot, out var updater, out var packages));
+            Assert.Equal(root, detectedRoot);
+            Assert.Equal(Path.Combine(root, "Update.exe"), updater);
+            Assert.Equal(Path.Combine(root, "packages"), packages);
+            var info = await HdtUpdateService.CheckForUpdateAsync(selected, feedUrl: null);
+            Assert.False(info.RequiresInstaller);
+            Assert.Equal("1.62.6", info.InstalledVersionText);
+        }
+
+        [Fact]
+        public void HdtLocator_PrefersNewerLegacyVersionOverFolderTimestamp()
+        {
+            var root = Path.Combine(_tempRoot, "HearthstoneDeckTracker");
+            var oldDir = Path.Combine(root, "app-1.59.7");
+            var newDir = Path.Combine(root, "app-1.59.10");
+            Directory.CreateDirectory(oldDir);
+            Directory.CreateDirectory(newDir);
+            const string file = "HearthstoneDeckTracker.exe";
+            File.WriteAllText(Path.Combine(oldDir, file), "old");
+            File.WriteAllText(Path.Combine(newDir, file), "new");
+            Directory.SetLastWriteTimeUtc(newDir, DateTime.UtcNow.AddDays(-1));
+
+            Assert.Equal(Path.Combine(newDir, file), HdtLocator.FindInstalledExePath(null, _tempRoot));
+        }
+
+        [Theory]
         [InlineData(new string[0], LauncherAction.QuickLaunch)]
         [InlineData(new[] { "--settings" }, LauncherAction.ShowSettings)]
         [InlineData(new[] { "/ui" }, LauncherAction.ShowSettings)]
@@ -186,6 +228,30 @@ namespace HdtPluginLoader.Tests
             Assert.False(HdtPluginHost.UI.HdtMenuInjector.ShouldRebuildOnSubmenuOpened(rootMenu, childPluginSubmenu, menuDirty: true));
             Assert.False(HdtPluginHost.UI.HdtMenuInjector.ShouldRebuildOnSubmenuOpened(rootMenu, rootMenu, menuDirty: false));
             Assert.True(HdtPluginHost.UI.HdtMenuInjector.ShouldRebuildOnSubmenuOpened(rootMenu, rootMenu, menuDirty: true));
+        }
+
+        [Theory]
+        [InlineData("app-1.59.7")]
+        [InlineData("")]
+        public async System.Threading.Tasks.Task HdtUpdateService_RequiresInstallerForSquirrel(string folder)
+        {
+            var root = Path.Combine(_tempRoot, "Hdt");
+            var dir = Path.Combine(root, folder);
+            Directory.CreateDirectory(dir);
+            var exe = Path.Combine(dir, "HearthstoneDeckTracker.exe");
+            File.Copy(typeof(HdtUpdateService).Assembly.Location, exe);
+            File.WriteAllText(Path.Combine(root, "Update.exe"), "legacy");
+
+            Assert.False(HdtUpdateService.TryGetVelopackLayout(exe, out _, out _, out _));
+            var info = await HdtUpdateService.CheckForUpdateAsync(exe, feedUrl: null);
+            Assert.True(info.RequiresInstaller);
+            Assert.Empty(info.UpdateExePath);
+            Assert.False(info.UpdateAvailable);
+
+            info.UpdateAvailable = true;
+            var result = await HdtUpdateService.DownloadAndApplyUpdateAsync(info, null, default);
+            Assert.False(result.Success);
+            Assert.Contains("HDT-Installer.exe", result.Error);
         }
 
         [Fact]

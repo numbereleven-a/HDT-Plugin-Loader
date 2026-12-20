@@ -1,7 +1,5 @@
 using System;
-using System.IO;
 using System.Reflection;
-using System.Threading;
 using System.Windows;
 using System.Windows.Input;
 using HdtPluginLoader.Core;
@@ -38,13 +36,16 @@ namespace HdtPluginLoader
                     return;
 
                 case LauncherAction.WaitForHdtUpdate:
-                    ShowWaitUpdateWindow(
-                        settings,
-                        launcher,
-                        cli.OldPid,
-                        cli.HdtExePath,
-                        launchIfNoRestart: false,
-                        openManagerAfter: false);
+                    try
+                    {
+                        LaunchUpdates.WaitForUpdate(settings, launcher, cli.OldPid, cli.HdtExePath,
+                            launchIfNoRestart: false, openManager: false);
+                        Shutdown(0);
+                    }
+                    catch (Exception ex)
+                    {
+                        ShowSettingsWindow(settings, launcher, ex.Message, exitCode: 1);
+                    }
                     return;
 
                 case LauncherAction.RestartWithPlugins:
@@ -65,27 +66,10 @@ namespace HdtPluginLoader
         {
             try
             {
-                var inspected = HdtLocator.Inspect(settings?.CustomHdtExePath);
-                if (inspected.Found && !inspected.IsLoaderAttached && HdtLocator.IsHdtUpdaterRunning(inspected.ExePath))
+                if (await LaunchUpdates.HandleAsync(settings, launcher, openManager))
                 {
-                    ShowWaitUpdateWindow(
-                        settings,
-                        launcher,
-                        inspected.IsRunning ? inspected.ProcessId : (int?)null,
-                        inspected.ExePath,
-                        launchIfNoRestart: true,
-                        openManagerAfter: openManager);
+                    Shutdown(0);
                     return;
-                }
-
-                if (inspected.Found && !inspected.IsRunning && settings != null && settings.CheckHdtUpdatesOnLaunch)
-                {
-                    var updateInfo = await HdtUpdateService.CheckForUpdateAsync(inspected.ExePath);
-                    if (updateInfo.UpdateAvailable)
-                    {
-                        ShowHdtUpdatePromptWindow(updateInfo, settings, launcher, openManager);
-                        return;
-                    }
                 }
 
                 var result = launcher.Launch(settings, allowRestartWithoutPrompt: allowRestart, openManagerIfRunning: openManager);
@@ -143,84 +127,6 @@ namespace HdtPluginLoader
             {
                 ShowSettingsWindow(settings, launcher, ex.Message, exitCode: 1);
             }
-        }
-
-        private void ShowHdtUpdatePromptWindow(
-            HdtUpdateCheckInfo updateInfo,
-            LauncherSettings settings,
-            HdtLauncherService launcher,
-            bool openManagerAfter)
-        {
-            string deferredError = null;
-            var window = new HdtUpdatePromptWindow(
-                updateInfo,
-                settings,
-                launcher,
-                openManagerAfter,
-                err => deferredError = err);
-
-            MainWindow = window;
-            window.Closed += (_, __) =>
-            {
-                if (!string.IsNullOrWhiteSpace(deferredError))
-                    ShowSettingsWindow(settings, launcher, deferredError, exitCode: 1);
-                else
-                    Shutdown(window.ResultExitCode);
-            };
-            window.Show();
-        }
-
-        private void ShowWaitUpdateWindow(
-            LauncherSettings settings,
-            HdtLauncherService launcher,
-            int? oldPid,
-            string hdtExePathOverride,
-            bool launchIfNoRestart,
-            bool openManagerAfter)
-        {
-            Mutex singleInstance = null;
-            try
-            {
-                singleInstance = new Mutex(initiallyOwned: true, name: HdtUpdateWatcher.WaitUpdateMutexName, createdNew: out var createdNew);
-                if (!createdNew)
-                {
-                    singleInstance.Dispose();
-                    Shutdown(0);
-                    return;
-                }
-            }
-            catch
-            {
-                singleInstance?.Dispose();
-                singleInstance = null;
-            }
-
-            string deferredError = null;
-            var window = new UpdateWaitWindow(
-                settings,
-                launcher,
-                oldPid,
-                hdtExePathOverride,
-                launchIfNoRestart,
-                openManagerAfter,
-                err => deferredError = err);
-
-            MainWindow = window;
-            window.Closed += (_, __) =>
-            {
-                try { singleInstance?.ReleaseMutex(); } catch { }
-                singleInstance?.Dispose();
-
-                if (!string.IsNullOrWhiteSpace(deferredError))
-                {
-                    ShowSettingsWindow(settings, launcher, deferredError, exitCode: 1);
-                }
-                else
-                {
-                    Shutdown(window.ResultExitCode);
-                }
-            };
-            window.Show();
         }
 
         private void ShowSettingsWindow(LauncherSettings settings, HdtLauncherService launcher, string initialBanner = null, int exitCode = 0)

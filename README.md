@@ -69,9 +69,9 @@ Available loader settings:
 - Create a desktop shortcut (`HDT + Plugins`)
 - Start HDT with plugins at Windows startup *(tip: disable HDT's own "Start with Windows" setting so HDT does not start without plugins)*
 - Automatically restart HDT if it is already running without the loader
-- Check for HDT updates before launching and prompt to update (enabled by default; lets you update HDT via `Update.exe` and launch directly with plugins, or launch without updating)
+- Check for HDT updates on quick launch and when launching from Settings (enabled by default)
 - Automatically re-attach plugins after HDT auto-updates (enabled by default; shows a cancellable progress window if Velopack `Update.exe` runs later during a session)
-- Select `HearthstoneDeckTracker.exe` manually if installed in a custom path
+- Select the HDT executable in the installation root or in `current`. The loader also resolves saved paths from older installations after migration.
 - Interface language (`Auto` / `English` / `Русский`)
 - Clean up HDT integration (disables loader autostart and removes `HdtPluginBootstrap.dll`)
 
@@ -91,7 +91,8 @@ Available loader settings:
 - Requires Windows x64 and 64-bit Hearthstone Deck Tracker (.NET Framework 4.7.2).
 - Compatible with `HDT-HS-Reconnector` (avoid enabling overlapping overlay features at the same time, such as `OpponentMemory` + built-in Last Opponent or `ShowPing` + built-in Ping).
 - Diagnostic logs are written to `%LOCALAPPDATA%\HDT-Plugin-Loader\logs\host.log` (also accessible via **Open Log** in `Manage Plugins...`).
-- Before launching HDT, the loader checks whether a newer HDT release is available and lets you either update HDT first (downloading/verifying SHA-256 and running Velopack `Update.exe`) and start directly with plugins, or launch without updating. If HDT updates later while already running, the loader automatically waits for `Update.exe` and re-attaches plugins (both options can be toggled in Loader Settings).
+- For Velopack installations, the loader verifies the package SHA-256, applies the update through `Update.exe`, and starts HDT with plugins. You can also skip the update.
+- For older Squirrel installations, choose **Download Installer**, run the official `HDT-Installer.exe`, then close HDT and reopen the loader. You can also launch without updating.
 
 ## Building from source
 
@@ -100,8 +101,10 @@ Requires the .NET SDK (HDT does not need to be installed to build or run unit te
 ```powershell
 dotnet build HDT-Plugin-Loader.sln -c Release
 dotnet test tests\HdtPluginLoader.Tests\HdtPluginLoader.Tests.csproj -c Release
-powershell -ExecutionPolicy Bypass -File scripts\Build-Release.ps1 -Version 1.1.1
+powershell -ExecutionPolicy Bypass -File scripts\Build-Release.ps1 -Version 1.2
 ```
+
+The release script uses copies of `0Harmony.dll` and `Mono.Cecil.dll` without local debug paths from project release 1.1.1. It downloads the archive on first use and verifies its SHA-256. To skip the download, pass the archive path with `-DependencyArchive`. The script runs tests with the release binaries and verifies the file list and hashes in the final ZIP.
 
 ## Download
 

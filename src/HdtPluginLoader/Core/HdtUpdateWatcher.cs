@@ -84,8 +84,6 @@ namespace HdtPluginLoader.Core
                 };
             }
 
-            var processName = HdtLocator.GetTargetProcessName(hdtExePath);
-
             try
             {
                 // Phase 1: If triggered by an exiting HDT instance, wait until that old PID exits.
@@ -138,7 +136,10 @@ namespace HdtPluginLoader.Core
                     else
                     {
                         updaterTime.Stop();
-                        newPid = FindNewHdtPid(processName, hdtExePath, oldPid, out alreadyAttached);
+                        // Updates can move HDT from app-* to current even on a silent exit.
+                        hdtExePath = HdtLocator.ResolveHdtExecutable(hdtExePath);
+                        effectiveSettings.CustomHdtExePath = hdtExePath;
+                        newPid = FindNewHdtPid(HdtLocator.GetTargetProcessName(hdtExePath), hdtExePath, oldPid, out alreadyAttached);
                         if (newPid != 0 || launchIfNoRestart || restartTime.Elapsed >= _postUpdateRestartTimeout)
                             break;
 

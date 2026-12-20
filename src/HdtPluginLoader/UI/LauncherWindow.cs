@@ -41,8 +41,8 @@ namespace HdtPluginLoader.UI
             _settings = settings ?? new LauncherSettings();
             _launcher = launcher ?? new HdtLauncherService();
 
-            Width = 580;
-            Height = 545;
+            Width = 620;
+            Height = 610;
             MinWidth = 520;
             MinHeight = 490;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -66,8 +66,6 @@ namespace HdtPluginLoader.UI
             Title = "HDT Plugin Loader v" + GetVersionString();
 
             var root = new Grid { Margin = new Thickness(16) };
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -135,8 +133,16 @@ namespace HdtPluginLoader.UI
                 if (!string.IsNullOrEmpty(_updateUrl))
                     OpenUrl(_updateUrl);
             };
-            Grid.SetRow(_bannerBorder, 1);
-            root.Children.Add(_bannerBorder);
+            var body = new StackPanel();
+            var scroll = new ScrollViewer
+            {
+                Content = body,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
+            Grid.SetRow(scroll, 1);
+            root.Children.Add(scroll);
+            body.Children.Add(_bannerBorder);
 
             // Status Card
             var statusCard = new Border
@@ -154,12 +160,13 @@ namespace HdtPluginLoader.UI
             {
                 FontSize = 11.5,
                 Foreground = new SolidColorBrush(Color.FromRgb(0x98, 0xA6, 0xBA)),
-                TextTrimming = TextTrimming.CharacterEllipsis,
+                TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 4, 0, 0)
             };
             _pluginsCountText = new TextBlock
             {
                 FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
                 Foreground = new SolidColorBrush(Color.FromRgb(0xC5, 0xCF, 0xDE)),
                 Margin = new Thickness(0, 6, 0, 0)
             };
@@ -167,8 +174,7 @@ namespace HdtPluginLoader.UI
             statusStack.Children.Add(_hdtPathText);
             statusStack.Children.Add(_pluginsCountText);
             statusCard.Child = statusStack;
-            Grid.SetRow(statusCard, 2);
-            root.Children.Add(statusCard);
+            body.Children.Add(statusCard);
 
             // Options & Action Controls
             var optionsStack = new StackPanel();
@@ -271,8 +277,7 @@ namespace HdtPluginLoader.UI
                 Margin = new Thickness(0, 8, 0, 0)
             });
 
-            Grid.SetRow(optionsStack, 3);
-            root.Children.Add(optionsStack);
+            body.Children.Add(optionsStack);
 
             // Footer
             var footer = new DockPanel { Margin = new Thickness(0, 12, 0, 0), LastChildFill = false };
@@ -314,7 +319,7 @@ namespace HdtPluginLoader.UI
             DockPanel.SetDock(githubLink, Dock.Right);
             footer.Children.Add(githubLink);
 
-            Grid.SetRow(footer, 4);
+            Grid.SetRow(footer, 2);
             root.Children.Add(footer);
 
             Content = root;
@@ -399,10 +404,13 @@ namespace HdtPluginLoader.UI
                 return;
 
             _launchInProgress = true;
-            _primaryLaunchButton.IsEnabled = false;
-            _managePluginsButton.IsEnabled = false;
+            var layout = (Grid)Content;
+            layout.IsEnabled = false;
             try
             {
+                if (await LaunchUpdates.HandleAsync(_settings, _launcher, openManager: false, owner: this))
+                    return;
+
                 var res = await Task.Run(() => _launcher.Launch(_settings, allowRestartWithoutPrompt: true));
                 if (_isClosed)
                     return;
@@ -428,7 +436,10 @@ namespace HdtPluginLoader.UI
             {
                 _launchInProgress = false;
                 if (!_isClosed)
+                {
+                    layout.IsEnabled = true;
                     RefreshStatus();
+                }
             }
         }
 
@@ -477,11 +488,11 @@ namespace HdtPluginLoader.UI
             var dlg = new OpenFileDialog
             {
                 Title = "Select HearthstoneDeckTracker.exe",
-                Filter = "HearthstoneDeckTracker.exe|HearthstoneDeckTracker.exe|Executable (*.exe)|*.exe"
+                Filter = "Hearthstone Deck Tracker|HearthstoneDeckTracker.exe;Hearthstone Deck Tracker.exe|Executable (*.exe)|*.exe"
             };
             if (dlg.ShowDialog(this) == true)
             {
-                _settings.CustomHdtExePath = dlg.FileName;
+                _settings.CustomHdtExePath = HdtLocator.ResolveHdtExecutable(dlg.FileName);
                 SaveSettingsSafe();
                 RefreshStatus();
             }
@@ -721,19 +732,20 @@ namespace HdtPluginLoader.UI
             return v == null ? "1.0.0" : v.Major + "." + v.Minor + "." + Math.Max(0, v.Build);
         }
 
-        internal static void OpenUrl(string url)
+        internal static bool OpenUrl(string url)
         {
             try
             {
                 if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
                     || !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
-                    return;
+                    return false;
 
-                Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+                Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true })?.Dispose();
+                return true;
             }
             catch
             {
-                // Ignore browser open failure.
+                return false;
             }
         }
     }

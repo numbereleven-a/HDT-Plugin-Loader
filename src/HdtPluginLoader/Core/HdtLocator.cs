@@ -40,7 +40,8 @@ namespace HdtPluginLoader.Core
             var info = new HdtInstallationInfo();
 
             var installed = FindInstalledExePath(customExePath);
-            var target = string.IsNullOrWhiteSpace(customExePath) ? installed : customExePath;
+            // A saved Squirrel path may no longer exist after migration to Velopack.
+            var target = string.IsNullOrEmpty(installed) ? customExePath : installed;
             var running = FindRunningHdtProcess(GetTargetProcessName(target), target);
             if (running != null)
             {
@@ -90,8 +91,12 @@ namespace HdtPluginLoader.Core
 
         public static string FindInstalledExePath(string customExePath = null, string localAppDataOverride = null)
         {
-            if (!string.IsNullOrWhiteSpace(customExePath) && File.Exists(customExePath))
-                return Path.GetFullPath(customExePath);
+            if (!string.IsNullOrWhiteSpace(customExePath))
+            {
+                var resolved = ResolveHdtExecutable(customExePath);
+                if (File.Exists(resolved))
+                    return resolved;
+            }
 
             var localAppData = string.IsNullOrWhiteSpace(localAppDataOverride)
                 ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
@@ -100,8 +105,44 @@ namespace HdtPluginLoader.Core
             if (string.IsNullOrWhiteSpace(localAppData))
                 return string.Empty;
 
-            var hdtRoot = Path.Combine(localAppData, "HearthstoneDeckTracker");
+            return FindInRoot(Path.Combine(localAppData, "HearthstoneDeckTracker"));
+        }
 
+        // The root executables start a separate process. Stage and inspect the actual HDT binary.
+        internal static string ResolveHdtExecutable(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+                return path;
+
+            var fullPath = TryGetFullPath(path);
+            try
+            {
+                var name = Path.GetFileName(fullPath);
+                if (!string.Equals(name, "HearthstoneDeckTracker.exe", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(name, "Hearthstone Deck Tracker.exe", StringComparison.OrdinalIgnoreCase))
+                    return fullPath;
+
+                var dir = Path.GetDirectoryName(fullPath);
+                if (string.IsNullOrEmpty(dir))
+                    return fullPath;
+
+                var folder = Path.GetFileName(dir);
+                var legacy = folder.StartsWith("app-", StringComparison.OrdinalIgnoreCase);
+                var root = legacy ? Path.GetDirectoryName(dir) : dir;
+                if (string.IsNullOrEmpty(root) || !File.Exists(Path.Combine(root, "Update.exe")))
+                    return fullPath;
+
+                var actual = FindInRoot(root);
+                return string.IsNullOrEmpty(actual) ? fullPath : actual;
+            }
+            catch (ArgumentException)
+            {
+                return fullPath;
+            }
+        }
+
+        private static string FindInRoot(string hdtRoot)
+        {
             // 1. Standard Velopack location: %LOCALAPPDATA%\HearthstoneDeckTracker\current\HearthstoneDeckTracker.exe
             var currentExe = Path.Combine(hdtRoot, "current", "HearthstoneDeckTracker.exe");
             if (File.Exists(currentExe))
@@ -113,7 +154,8 @@ namespace HdtPluginLoader.Core
                 try
                 {
                     var appDirs = Directory.GetDirectories(hdtRoot, "app-*")
-                        .OrderByDescending(d => Directory.GetLastWriteTimeUtc(d))
+                        .OrderByDescending(d => Version.TryParse(Path.GetFileName(d).Substring(4), out var v) ? v : null)
+                        .ThenByDescending(d => Directory.GetLastWriteTimeUtc(d))
                         .ToList();
                     foreach (var dir in appDirs)
                     {

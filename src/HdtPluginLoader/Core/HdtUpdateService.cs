@@ -18,6 +18,7 @@ namespace HdtPluginLoader.Core
     public sealed class HdtUpdateCheckInfo
     {
         public bool UpdateAvailable { get; set; }
+        public bool RequiresInstaller { get; internal set; }
         public Version InstalledVersion { get; set; }
         public string InstalledVersionText { get; set; } = string.Empty;
         public Version LatestVersion { get; set; }
@@ -88,6 +89,18 @@ namespace HdtPluginLoader.Core
 
         public static bool TryGetVelopackLayout(string hdtExePath, out string hdtRootDir, out string updateExePath, out string packagesDir)
         {
+            if (TryGetUpdateLayout(hdtExePath, out hdtRootDir, out updateExePath, out packagesDir, out var requiresInstaller)
+                && !requiresInstaller)
+                return true;
+
+            hdtRootDir = updateExePath = packagesDir = string.Empty;
+            return false;
+        }
+
+        private static bool TryGetUpdateLayout(string hdtExePath, out string hdtRootDir, out string updateExePath,
+            out string packagesDir, out bool requiresInstaller)
+        {
+            requiresInstaller = true;
             hdtRootDir = string.Empty;
             updateExePath = string.Empty;
             packagesDir = string.Empty;
@@ -97,7 +110,7 @@ namespace HdtPluginLoader.Core
 
             try
             {
-                var exeDir = Path.GetDirectoryName(Path.GetFullPath(hdtExePath.Trim()));
+                var exeDir = Path.GetDirectoryName(HdtLocator.ResolveHdtExecutable(hdtExePath));
                 if (string.IsNullOrEmpty(exeDir))
                     return false;
 
@@ -105,8 +118,12 @@ namespace HdtPluginLoader.Core
                 if (!string.IsNullOrEmpty(parentDir))
                 {
                     var parentUpdater = Path.Combine(parentDir, "Update.exe");
-                    if (File.Exists(parentUpdater))
+                    var folder = Path.GetFileName(exeDir);
+                    var current = string.Equals(folder, "current", StringComparison.OrdinalIgnoreCase);
+                    if ((current || folder.StartsWith("app-", StringComparison.OrdinalIgnoreCase)) && File.Exists(parentUpdater))
                     {
+                        // Squirrel also ships Update.exe, but cannot apply Velopack packages.
+                        requiresInstaller = !current;
                         hdtRootDir = parentDir;
                         updateExePath = parentUpdater;
                         packagesDir = Path.Combine(parentDir, "packages");
@@ -117,6 +134,7 @@ namespace HdtPluginLoader.Core
                 var siblingUpdater = Path.Combine(exeDir, "Update.exe");
                 if (File.Exists(siblingUpdater))
                 {
+                    requiresInstaller = !File.Exists(Path.Combine(exeDir, "sq.version"));
                     hdtRootDir = exeDir;
                     updateExePath = siblingUpdater;
                     packagesDir = Path.Combine(exeDir, "packages");
@@ -141,7 +159,8 @@ namespace HdtPluginLoader.Core
 
             try
             {
-                var exeDir = Path.GetDirectoryName(Path.GetFullPath(hdtExePath.Trim()));
+                hdtExePath = HdtLocator.ResolveHdtExecutable(hdtExePath);
+                var exeDir = Path.GetDirectoryName(hdtExePath);
                 if (!string.IsNullOrEmpty(exeDir))
                 {
                     var sqVersionPath = Path.Combine(exeDir, "sq.version");
@@ -189,7 +208,7 @@ namespace HdtPluginLoader.Core
             CancellationToken cancellationToken = default)
         {
             var info = new HdtUpdateCheckInfo();
-            if (!TryGetVelopackLayout(hdtExePath, out var hdtRootDir, out var updateExePath, out var packagesDir))
+            if (!TryGetUpdateLayout(hdtExePath, out var hdtRootDir, out var updateExePath, out var packagesDir, out var requiresInstaller))
                 return info;
 
             if (!TryReadInstalledVersion(hdtExePath, out var installedVer, out var installedText))
@@ -197,9 +216,13 @@ namespace HdtPluginLoader.Core
 
             info.InstalledVersion = installedVer;
             info.InstalledVersionText = installedText;
-            info.HdtRootDir = hdtRootDir;
-            info.UpdateExePath = updateExePath;
-            info.PackagesDir = packagesDir;
+            info.RequiresInstaller = requiresInstaller;
+            if (!requiresInstaller)
+            {
+                info.HdtRootDir = hdtRootDir;
+                info.UpdateExePath = updateExePath;
+                info.PackagesDir = packagesDir;
+            }
 
             // Only reuse a local package if the release feed supplies its digest.
             VelopackAssetDto remoteBest = null;
@@ -232,6 +255,9 @@ namespace HdtPluginLoader.Core
                 info.UpdateAvailable = true;
                 info.LatestVersion = remoteVer;
                 info.LatestVersionText = remoteBest.Version.Trim();
+                if (requiresInstaller)
+                    return info;
+
                 info.FileName = Path.GetFileName(remoteBest.FileName.Trim());
                 info.ExpectedSha256 = (remoteBest.Sha256 ?? string.Empty).Trim();
                 info.ExpectedSize = remoteBest.Size;
@@ -250,6 +276,9 @@ namespace HdtPluginLoader.Core
         {
             if (update == null || !update.UpdateAvailable)
                 return new HdtApplyUpdateResult { Success = false, Error = "No HDT update is available." };
+
+            if (update.RequiresInstaller)
+                return new HdtApplyUpdateResult { Error = "This HDT installation requires HDT-Installer.exe." };
 
             if (!HasSha256(update.ExpectedSha256))
                 return new HdtApplyUpdateResult { Error = "Missing or invalid SHA-256 for HDT update." };

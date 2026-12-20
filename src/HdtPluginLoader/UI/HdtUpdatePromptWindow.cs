@@ -15,7 +15,6 @@ namespace HdtPluginLoader.UI
         private readonly LauncherSettings _settings;
         private readonly HdtLauncherService _launcher;
         private readonly bool _openManagerAfter;
-        private readonly Action<string> _onErrorShowSettings;
 
         private readonly TextBlock _headingText;
         private readonly TextBlock _detailsText;
@@ -30,24 +29,22 @@ namespace HdtPluginLoader.UI
         private bool _launchWithoutUpdateAfterCancel;
         private bool _isClosed;
 
-        public int ResultExitCode { get; private set; }
+        public string ErrorMessage { get; private set; }
 
         public HdtUpdatePromptWindow(
             HdtUpdateCheckInfo updateInfo,
             LauncherSettings settings,
             HdtLauncherService launcher,
-            bool openManagerAfter,
-            Action<string> onErrorShowSettings = null)
+            bool openManagerAfter)
         {
             _updateInfo = updateInfo ?? throw new ArgumentNullException(nameof(updateInfo));
             _settings = settings ?? new LauncherSettings();
             _launcher = launcher ?? new HdtLauncherService();
             _openManagerAfter = openManagerAfter;
-            _onErrorShowSettings = onErrorShowSettings;
 
             Title = "HDT Plugin Loader";
             Width = 500;
-            Height = 225;
+            Height = _updateInfo.RequiresInstaller ? 255 : 225;
             ResizeMode = ResizeMode.NoResize;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             Background = new SolidColorBrush(Color.FromRgb(0x1E, 0x22, 0x2B));
@@ -106,7 +103,9 @@ namespace HdtPluginLoader.UI
             };
 
             _updateButton = CreateButton(
-                AppLocalization.T("Обновить и запустить", "Update & Launch"),
+                _updateInfo.RequiresInstaller
+                    ? AppLocalization.T("Скачать установщик", "Download Installer")
+                    : AppLocalization.T("Обновить и запустить", "Update & Launch"),
                 OnUpdateClick,
                 isAccent: true);
             _updateButton.IsDefault = true;
@@ -151,6 +150,12 @@ namespace HdtPluginLoader.UI
 
         private string BuildInitialPromptText()
         {
+            if (_updateInfo.RequiresInstaller)
+                return string.Format(AppLocalization.T(
+                    "HDT {0} → {1}\n\nДля обновления этой версии нужен официальный установщик. Запустите скачанный HDT-Installer.exe, затем закройте HDT и снова откройте лаунчер.",
+                    "HDT {0} → {1}\n\nThis version requires the official installer. Run the downloaded HDT-Installer.exe, then close HDT and reopen the launcher."),
+                    _updateInfo.InstalledVersionText, _updateInfo.LatestVersionText);
+
             var sizeNote = string.Empty;
             if (_updateInfo.AlreadyDownloaded)
             {
@@ -175,6 +180,17 @@ namespace HdtPluginLoader.UI
         {
             if (_isBusy)
                 return;
+
+            if (_updateInfo.RequiresInstaller)
+            {
+                if (LauncherWindow.OpenUrl("https://github.com/HearthSim/HDT-Releases/releases/latest/download/HDT-Installer.exe"))
+                    Close();
+                else
+                    _detailsText.Text = AppLocalization.T(
+                        "Не удалось открыть браузер. Скачайте HDT-Installer.exe со страницы релизов HearthSim/HDT-Releases на GitHub.",
+                        "Could not open the browser. Download HDT-Installer.exe from HearthSim/HDT-Releases on GitHub.");
+                return;
+            }
 
             _isBusy = true;
             _launchWithoutUpdateAfterCancel = false;
@@ -207,18 +223,16 @@ namespace HdtPluginLoader.UI
                     return;
                 }
 
-                ResultExitCode = 0;
                 Close();
                 return;
             }
 
             if (!result.Success)
             {
-                ResultExitCode = 1;
-                var msg = string.IsNullOrWhiteSpace(result.Error)
+                ErrorMessage = string.IsNullOrWhiteSpace(result.Error)
                     ? AppLocalization.T("Не удалось обновить HDT.", "Failed to update HDT.")
                     : AppLocalization.T("Ошибка обновления HDT: ", "HDT update failed: ") + result.Error;
-                _onErrorShowSettings?.Invoke(msg);
+
                 Close();
                 return;
             }
@@ -256,7 +270,7 @@ namespace HdtPluginLoader.UI
 
             _launchWithoutUpdateAfterCancel = false;
             try { _downloadCts?.Cancel(); } catch { }
-            ResultExitCode = 0;
+
             Close();
         }
 
@@ -319,17 +333,11 @@ namespace HdtPluginLoader.UI
             if (_isClosed)
                 return;
 
-            if (launch.Status == LaunchStatus.Launched || launch.Status == LaunchStatus.AlreadyRunningWithLoader)
-            {
-                ResultExitCode = 0;
-                Close();
-            }
-            else
-            {
-                ResultExitCode = 1;
-                _onErrorShowSettings?.Invoke(launch.Message);
-                Close();
-            }
+            if (launch.Status != LaunchStatus.Launched && launch.Status != LaunchStatus.AlreadyRunningWithLoader)
+                ErrorMessage = string.IsNullOrWhiteSpace(launch.Message)
+                    ? AppLocalization.T("Не удалось запустить HDT.", "Failed to launch HDT.")
+                    : launch.Message;
+            Close();
         }
 
         private static Button CreateButton(string text, RoutedEventHandler onClick, bool isAccent = false)

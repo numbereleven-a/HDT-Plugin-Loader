@@ -186,6 +186,50 @@ class Program
         }
 
         [Fact]
+        public void HdtLocator_MatchesRunningProcessAfterMigrationFromDeletedLegacyPath()
+        {
+            var root = Path.Combine(_tempRoot, "custom-install");
+            var legacy = Path.Combine(root, "app-1.59.7", "HearthstoneDeckTracker.exe");
+            var current = Path.Combine(root, "current", "HearthstoneDeckTracker.exe");
+            Directory.CreateDirectory(Path.GetDirectoryName(current));
+            File.WriteAllText(Path.Combine(root, "Update.exe"), "updater");
+            CompileExe(current, "class Fake { static void Main() { System.Threading.Thread.Sleep(5000); } }");
+            using (var child = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(current)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true
+            }))
+            {
+                try
+                {
+                    var result = HdtLocator.Inspect(legacy);
+                    Assert.Equal(current, result.ExePath);
+                    Assert.True(result.IsRunning);
+                    Assert.Equal(child.Id, result.ProcessId);
+                }
+                finally
+                {
+                    TryKillProcess(child.Id);
+                }
+            }
+        }
+
+        [Fact]
+        public async System.Threading.Tasks.Task UpdateWatcher_RestoresBootstrapInCurrentAfterSilentMigration()
+        {
+            var legacy = Path.Combine(_tempRoot, "app-1.59.7", "HearthstoneDeckTracker.exe");
+            var current = Path.Combine(_tempRoot, "current");
+            Directory.CreateDirectory(current);
+            File.WriteAllText(Path.Combine(current, "HearthstoneDeckTracker.exe"), "current");
+            File.WriteAllText(Path.Combine(_tempRoot, "Update.exe"), "updater");
+            var watcher = new HdtUpdateWatcher(new HdtLauncherService(PrepareFakeLoaderDir()),
+                postUpdateRestartTimeout: TimeSpan.Zero);
+            var result = await watcher.WaitAndReattachAsync(null, null, legacy, false, false, null, default);
+            Assert.Equal(UpdateWaitOutcome.SilentUpdateStaged, result.Outcome);
+            Assert.True(File.Exists(Path.Combine(current, BootstrapStager.BootstrapFileName)));
+        }
+
+        [Fact]
         public async System.Threading.Tasks.Task UpdateWatcher_WaitsForUpdaterAndReattachesToRestartedHdt()
         {
             var loaderDir = PrepareFakeLoaderDir();
