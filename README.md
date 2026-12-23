@@ -46,16 +46,25 @@ Plugin enable/disable states are stored in `%APPDATA%\HearthstoneDeckTracker\hdt
 
 ## Installation
 
-Download the latest release from:
+Download the ZIP from the [latest release](https://github.com/numbereleven-a/HDT-Plugin-Loader/releases/latest).
 
-https://github.com/numbereleven-a/HDT-Plugin-Loader/releases/latest
+> [!IMPORTANT]
+> **Before extracting the ZIP**, right-click it and open **Properties → General**. If you see **Unblock**, check it and click **OK**. Do this for updates too. Otherwise, Windows may block the loader DLLs and HDT may open without the **PLUGINS** menu.
 
 1. Extract all files from the `.zip` archive into any convenient folder (do not separate `HDT-Plugin-Loader.exe` from its `.dll` files).
 2. Place your plugin `.dll` files into `%APPDATA%\HearthstoneDeckTracker\Plugins` (or into a `Plugins` folder next to `HDT-Plugin-Loader.exe`).
 3. Run `HDT-Plugin-Loader.exe` to start Hearthstone Deck Tracker with plugins enabled.
 4. Open the **`PLUGINS`** menu in HDT's top bar to configure or toggle plugins.
 
-If Windows blocks a downloaded plugin `.dll`, right-click the file, open **Properties**, and click **Unblock**.
+### HDT opens without the PLUGINS menu
+
+1. Exit HDT completely, including from the system tray.
+2. Unblock the release ZIP as described above and extract it again, replacing the loader files. Unblocking the ZIP alone won't change files you already extracted.
+3. Start `HDT-Plugin-Loader.exe` again.
+
+If the menu is still missing, check `%LOCALAPPDATA%\HDT-Plugin-Loader\logs\bootstrap.log`. Error `0x80131515` for `HdtPluginHost.dll` can indicate that Windows blocked the file.
+
+If only one plugin is missing, check **Properties → Unblock** on that plugin's DLL. Only unblock files from sources you trust.
 
 ## Configuration & Usage
 
