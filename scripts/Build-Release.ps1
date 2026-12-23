@@ -1,6 +1,6 @@
 param(
     [ValidatePattern('^\d+\.\d+(\.\d+)?$')]
-    [string]$Version = "1.3",
+    [string]$Version = "1.3.1",
     [ValidatePattern('^([a-zA-Z0-9_-][a-zA-Z0-9_.-]*)?$')]
     [string]$OutputSubDir = "",
     [string]$DependencyArchive = ""
@@ -11,7 +11,7 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 if ($DependencyArchive) { $DependencyArchive = (Resolve-Path -LiteralPath $DependencyArchive).Path }
 
-function Copy-ReleaseDependencies([string]$Archive, [string]$Stage, [string]$Bin) {
+function Copy-ReleaseDependencies([string]$Archive, [string]$Stage) {
     # NuGet ships these versions with absolute CodeView paths. Use the reviewed,
     # path-free copies from the project release without modifying signed assemblies.
     $sha256 = '293370a01f92d3e3329b6eaa249c6fcc5ededf539cac9806aea328d39643ba79'
@@ -40,10 +40,6 @@ function Copy-ReleaseDependencies([string]$Archive, [string]$Stage, [string]$Bin
         foreach ($name in '0Harmony.dll', 'Mono.Cecil.dll') {
             $output = Join-Path $Stage $name
             [IO.Compression.ZipFileExtensions]::ExtractToFile($zip.GetEntry($name), $output, $true)
-            $reference = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $Bin $name))
-            if ([Reflection.AssemblyName]::GetAssemblyName($output).FullName -ne $reference.FullName) {
-                throw "Update the reviewed dependency for $name to match the build."
-            }
         }
     }
     finally { $zip.Dispose() }
@@ -64,11 +60,7 @@ function Assert-ReleaseFile([string]$Path) {
 Push-Location $repoRoot
 
 try {
-    Write-Host "=== 1. Build entire solution in Release (v$Version) ==="
-    dotnet build HDT-Plugin-Loader.sln -c Release /p:VersionPrefix=$Version
-    if ($LASTEXITCODE -ne 0) { throw "Release build failed." }
-
-    Write-Host "=== 2. Stage portable release ==="
+    Write-Host "=== 1. Prepare dependencies and build in Release (v$Version) ==="
     $binDir = Join-Path $repoRoot "src\HdtPluginLoader\bin\Release\net472"
     $artifactFolder = if ([string]::IsNullOrWhiteSpace($OutputSubDir)) { $Version } else { $OutputSubDir }
     $artifactVersionDir = Join-Path $repoRoot "artifacts\$artifactFolder"
@@ -76,7 +68,11 @@ try {
     $zipPath = Join-Path $artifactVersionDir "HDT-Plugin-Loader-$Version-win-x64.zip"
 
     New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+    Copy-ReleaseDependencies $DependencyArchive $stageDir
+    dotnet build HDT-Plugin-Loader.sln -c Release /p:VersionPrefix=$Version "/p:ReleaseDependencyDir=$stageDir"
+    if ($LASTEXITCODE -ne 0) { throw "Release build failed." }
 
+    Write-Host "=== 2. Stage portable release ==="
     $projectFiles = @(
         "HDT-Plugin-Loader.exe",
         "HDT-Plugin-Loader.exe.config",
@@ -92,7 +88,12 @@ try {
         Copy-Item $src (Join-Path $stageDir $file)
     }
 
-    Copy-ReleaseDependencies $DependencyArchive $stageDir $binDir
+    foreach ($name in '0Harmony.dll', 'Mono.Cecil.dll') {
+        $reference = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $binDir $name))
+        if ([Reflection.AssemblyName]::GetAssemblyName((Join-Path $stageDir $name)).FullName -ne $reference.FullName) {
+            throw "Update the reviewed dependency for $name to match the build."
+        }
+    }
 
     Write-Host "=== 3. Verify release contents, version consistency & binary hygiene ==="
     $stagedFiles = Get-ChildItem -LiteralPath $stageDir -Force
@@ -128,7 +129,7 @@ try {
     foreach ($file in $stagedFiles) {
         Copy-Item -LiteralPath $file.FullName -Destination $testBin -Force
     }
-    dotnet test tests\HdtPluginLoader.Tests\HdtPluginLoader.Tests.csproj -c Release --no-build
+    dotnet test tests\HdtPluginLoader.Tests\HdtPluginLoader.Tests.csproj -c Release --no-build -- RunConfiguration.TreatNoTestsAsError=true
     if ($LASTEXITCODE -ne 0) { throw "Tests failed." }
 
     Write-Host "=== 5. Verify archived files against the staged release ==="

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
 using HdtPluginBootstrap;
 using HdtPluginLoader.Core;
 using Xunit;
@@ -47,6 +48,52 @@ namespace HdtPluginLoader.Tests
             Assert.Null(Environment.GetEnvironmentVariable(PluginAppDomainManager.EnvLoaderDir));
             Assert.Null(Environment.GetEnvironmentVariable(PluginAppDomainManager.EnvSkipHdtUpdate));
         }
+
+        [Fact]
+        public void LoaderFiles_RequireConsentOnceAndLeavePluginsBlocked()
+        {
+            CopyMarkedLoaderFiles();
+            var plugin = Path.Combine(_tempRoot, "Plugins", BootstrapStager.HostFileName);
+            Directory.CreateDirectory(Path.GetDirectoryName(plugin));
+            File.Copy(Path.Combine(_tempRoot, BootstrapStager.HostFileName), plugin);
+
+            Assert.False(LoaderFileCheck.Prepare(_tempRoot, _ => false));
+            Assert.True(LoaderFileCheck.Prepare(_tempRoot, names =>
+            {
+                Assert.Equal(BootstrapStager.RequiredFiles, names);
+                return true;
+            }));
+            Assert.True(LoaderFileCheck.Prepare(_tempRoot, _ => throw new Exception("Unexpected second prompt")));
+            Assert.Equal(3, GetPrivateProfileInt("ZoneTransfer", "ZoneId", 0, plugin + ":Zone.Identifier"));
+        }
+
+        [Fact]
+        public void LoaderFiles_RejectMixedBuildBeforeUnblockingAnyFile()
+        {
+            CopyMarkedLoaderFiles();
+            File.AppendAllText(Path.Combine(_tempRoot, BootstrapStager.CecilFileName), "changed");
+            var error = Assert.Throws<InvalidDataException>(() =>
+                LoaderFileCheck.Prepare(_tempRoot, _ => throw new Exception("Unexpected prompt")));
+            Assert.Contains(BootstrapStager.CecilFileName, error.Message);
+            var host = Path.Combine(_tempRoot, BootstrapStager.HostFileName);
+            Assert.Equal(3, GetPrivateProfileInt("ZoneTransfer", "ZoneId", 0, host + ":Zone.Identifier"));
+        }
+
+        private void CopyMarkedLoaderFiles()
+        {
+            foreach (var name in BootstrapStager.RequiredFiles)
+            {
+                var path = Path.Combine(_tempRoot, name);
+                File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, name), path);
+                Assert.True(WritePrivateProfileString("ZoneTransfer", "ZoneId", "3", path + ":Zone.Identifier"));
+            }
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern bool WritePrivateProfileString(string section, string key, string value, string file);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetPrivateProfileInt(string section, string key, int fallback, string file);
 
         [Fact]
         public void BootstrapStager_StagesRecoversAfterVelopackWipeAndCleansUp()

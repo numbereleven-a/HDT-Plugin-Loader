@@ -48,23 +48,20 @@ Plugin enable/disable states are stored in `%APPDATA%\HearthstoneDeckTracker\hdt
 
 Download the ZIP from the [latest release](https://github.com/numbereleven-a/HDT-Plugin-Loader/releases/latest).
 
-> [!IMPORTANT]
-> **Before extracting the ZIP**, right-click it and open **Properties → General**. If you see **Unblock**, check it and click **OK**. Do this for updates too. Otherwise, Windows may block the loader DLLs and HDT may open without the **PLUGINS** menu.
-
-1. Extract all files from the `.zip` archive into any convenient folder (do not separate `HDT-Plugin-Loader.exe` from its `.dll` files).
+1. Extract all files into the same folder. Starting with **v1.3.1**, you no longer need to unblock the ZIP manually.
 2. Place your plugin `.dll` files into `%APPDATA%\HearthstoneDeckTracker\Plugins` (or into a `Plugins` folder next to `HDT-Plugin-Loader.exe`).
-3. Run `HDT-Plugin-Loader.exe` to start Hearthstone Deck Tracker with plugins enabled.
+3. Run `HDT-Plugin-Loader.exe`. If Windows has blocked any loader DLLs, the loader checks that all five libraries match this build. If you trust the download source, click **Unblock and launch**.
 4. Open the **`PLUGINS`** menu in HDT's top bar to configure or toggle plugins.
 
 ### HDT opens without the PLUGINS menu
 
 1. Exit HDT completely, including from the system tray.
-2. Unblock the release ZIP as described above and extract it again, replacing the loader files. Unblocking the ZIP alone won't change files you already extracted.
-3. Start `HDT-Plugin-Loader.exe` again.
+2. If you have a version older than v1.3.1 or the loader reports a file mismatch, extract **all files** from the latest release into the same folder, replacing the old files.
+3. Run `HDT-Plugin-Loader.exe` again and confirm unblocking if prompted.
 
 If the menu is still missing, check `%LOCALAPPDATA%\HDT-Plugin-Loader\logs\bootstrap.log`. Error `0x80131515` for `HdtPluginHost.dll` can indicate that Windows blocked the file.
 
-If only one plugin is missing, check **Properties → Unblock** on that plugin's DLL. Only unblock files from sources you trust.
+The loader leaves third-party plugins untouched. If only one plugin is missing, check **Properties → Unblock** on that plugin's DLL. Only unblock files from sources you trust.
 
 ## Configuration & Usage
 
@@ -111,7 +108,7 @@ Requires the .NET SDK (HDT does not need to be installed to build or run unit te
 ```powershell
 dotnet build HDT-Plugin-Loader.sln -c Release
 dotnet test tests\HdtPluginLoader.Tests\HdtPluginLoader.Tests.csproj -c Release
-powershell -ExecutionPolicy Bypass -File scripts\Build-Release.ps1 -Version 1.3
+powershell -ExecutionPolicy Bypass -File scripts\Build-Release.ps1 -Version 1.3.1
 ```
 
 The release script uses copies of `0Harmony.dll` and `Mono.Cecil.dll` without local debug paths from project release 1.1.1. It downloads the archive on first use and verifies its SHA-256. To skip the download, pass the archive path with `-DependencyArchive`. The script runs tests with the release binaries and verifies the file list and hashes in the final ZIP.

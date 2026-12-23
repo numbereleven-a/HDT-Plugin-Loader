@@ -118,10 +118,12 @@ namespace HdtPluginLoader.Core
         public const string HarmonyFileName = "0Harmony.dll";
         public const string CecilFileName = "Mono.Cecil.dll";
 
+        internal static readonly string[] RequiredFiles =
+            { BootstrapFileName, HostFileName, ShimFileName, HarmonyFileName, CecilFileName };
+
         public static string[] CheckRequiredLoaderFiles(string loaderDir)
         {
-            var required = new[] { BootstrapFileName, HostFileName, ShimFileName, HarmonyFileName, CecilFileName };
-            return required
+            return RequiredFiles
                 .Where(f => !File.Exists(Path.Combine(loaderDir, f)))
                 .ToArray();
         }

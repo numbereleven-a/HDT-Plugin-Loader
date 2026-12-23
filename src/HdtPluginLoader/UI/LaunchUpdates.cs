@@ -8,10 +8,13 @@ namespace HdtPluginLoader.UI
 {
     internal static class LaunchUpdates
     {
-        // Both dialogs own the subsequent launch, including the decision to cancel it.
+        // Check before handing off to either update dialog, which may launch HDT itself.
         public static async Task<bool> HandleAsync(LauncherSettings settings, HdtLauncherService launcher,
             bool openManager, Window owner = null)
         {
+            if (!UnblockWindow.Prepare(launcher.LoaderDirectory, owner))
+                return true;
+
             var hdt = HdtLocator.Inspect(settings.CustomHdtExePath);
             if (WaitIfUpdating(hdt))
                 return true;

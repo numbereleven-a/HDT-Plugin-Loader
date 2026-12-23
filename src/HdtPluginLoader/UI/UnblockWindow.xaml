@@ -1,0 +1,20 @@
+<Window x:Class="HdtPluginLoader.UI.UnblockWindow" x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="HDT Plugin Loader" Icon="/Assets/app.ico"
+        WindowStartupLocation="CenterScreen" SizeToContent="Height" Width="480"
+        ResizeMode="NoResize" Background="#1E222B" Foreground="#ECF0F5" FontSize="14">
+    <StackPanel Margin="22">
+        <TextBlock x:Name="Heading" FontWeight="SemiBold" FontSize="18" TextWrapping="Wrap"/>
+        <TextBlock x:Name="Details" TextWrapping="Wrap" Foreground="#C5CFDE" Margin="0,10,0,14"/>
+        <Border Background="#161A22" CornerRadius="4" Padding="12,9">
+            <TextBlock x:Name="Files" FontFamily="Consolas" LineHeight="21"/>
+        </Border>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0">
+            <Button x:Name="Unblock" Click="OnConfirm" Padding="14,8" Background="#285CCC"
+                    BorderBrush="#4682F5" Foreground="White" Margin="0,0,10,0"/>
+            <Button x:Name="Cancel" IsCancel="True" Padding="14,8" Background="#2F3645"
+                    BorderBrush="#454E63" Foreground="White"/>
+        </StackPanel>
+    </StackPanel>
+</Window>

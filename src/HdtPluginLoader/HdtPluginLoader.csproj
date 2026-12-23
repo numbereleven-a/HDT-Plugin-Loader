@@ -33,4 +33,23 @@
     <ProjectReference Include="..\HdtPluginBootstrap\HdtPluginBootstrap.csproj" />
     <ProjectReference Include="..\HdtPluginHost\HdtPluginHost.csproj" />
   </ItemGroup>
+
+  <!-- The portable ZIP uses reviewed copies of Harmony and Cecil instead of the NuGet binaries. -->
+  <Target Name="EmbedLoaderFileHashes" BeforeTargets="GetAssemblyAttributes" DependsOnTargets="ResolveReferences">
+    <ItemGroup>
+      <_LoaderDll Include="@(ReferenceCopyLocalPaths)"
+                  Condition="'%(Filename)' == 'HdtPluginBootstrap' Or '%(Filename)' == 'HdtPluginHost' Or '%(Filename)' == 'HdtPluginApiShim'" />
+      <_LoaderDll Include="@(ReferenceCopyLocalPaths)"
+                  Condition="'$(ReleaseDependencyDir)' == '' And ('%(Filename)' == '0Harmony' Or '%(Filename)' == 'Mono.Cecil')" />
+      <_LoaderDll Include="$(ReleaseDependencyDir)\0Harmony.dll;$(ReleaseDependencyDir)\Mono.Cecil.dll"
+                  Condition="'$(ReleaseDependencyDir)' != ''" />
+    </ItemGroup>
+    <Error Condition="'@(_LoaderDll->Count())' != '5'" Text="Expected five loader DLLs for verification." />
+    <GetFileHash Files="@(_LoaderDll)" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="_HashedDll" />
+    </GetFileHash>
+    <ItemGroup>
+      <AssemblyMetadata Include="%(_HashedDll.Filename)%(_HashedDll.Extension)" Value="%(_HashedDll.FileHash)" />
+    </ItemGroup>
+  </Target>
 </Project>

@@ -38,8 +38,9 @@ namespace HdtPluginLoader
                 case LauncherAction.WaitForHdtUpdate:
                     try
                     {
-                        LaunchUpdates.WaitForUpdate(settings, launcher, cli.OldPid, cli.HdtExePath,
-                            launchIfNoRestart: false, openManager: false);
+                        if (UnblockWindow.Prepare(loaderDir))
+                            LaunchUpdates.WaitForUpdate(settings, launcher, cli.OldPid, cli.HdtExePath,
+                                launchIfNoRestart: false, openManager: false);
                         Shutdown(0);
                     }
                     catch (Exception ex)
